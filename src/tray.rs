@@ -154,6 +154,9 @@ unsafe fn show_menu(hwnd: HWND) {
     AppendMenuW(hmenu, MF_STRING, ID_SETTINGS as usize, s.as_ptr());
     let s: Vec<u16> = "主题编辑器...\0".encode_utf16().collect();
     AppendMenuW(hmenu, MF_STRING, ID_EDITOR as usize, s.as_ptr());
+    let s: Vec<u16> = "模拟屏...\0".encode_utf16().collect();
+    AppendMenuW(hmenu, MF_STRING, ID_SIM as usize, s.as_ptr());
+    AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
     let s: Vec<u16> = "退出\0".encode_utf16().collect();
     AppendMenuW(hmenu, MF_STRING, ID_EXIT as usize, s.as_ptr());
     let mut pt = POINT { x: 0, y: 0 };
