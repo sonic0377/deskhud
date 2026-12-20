@@ -269,7 +269,7 @@ RAM、HDD temp、HDDLoad、GPU(ADL 含功耗)、音量、网速、时间日期�
 
 ## 天气 (weather.rs)
 - 原版 QWeather 专属 API Host mx2x86mrma.re.qweatherapi.com 已被官方停用（公共DNS 返回 127.0.0.1）→ 原版天气失效原因
-- 原版 Ed25519 JWT 凭据（已在 decomp 找到，现无用）：key [REDACTED], 
+- 原版 Ed25519 JWT 凭据（已在 decomp 找到，现无用）：[REDACTED]
 - 改为 Open-Meteo (无需 key, 金华 29.0792,119.6474) 每 30 分钟后台线程拉取
 - 文本格式仿原版: "{desc:>3} {风向+风级:>6}  {temp:.0}℃" 如 " 小雪   西风1级  2℃"
 - 由 build_values 的 "Weather" 键提供; 测试: usbmonitor.exe weather

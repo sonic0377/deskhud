@@ -44,3 +44,7 @@ themes/              主题（由原版 .data 转换，未随仓库分发）
 
 - 主题文件格式与原版 `UsbMonitor.exe`（.NET WinForms）的 `.data` 兼容（经 JSON 转换），协议（6 字节帧头：4 个 10-bit 字段 + 命令字节）由逆向得到
 - 本项目仅供个人使用；原版程序及 HWiNFO SDK 的版权归各自所有者
+
+## 许可
+
+MIT License，见 [LICENSE](LICENSE)。
