@@ -268,11 +268,36 @@ unsafe fn save_settings(hwnd: HWND) {
     let old_auto = cfg.get("autoRun").and_then(|v| v.as_bool()).unwrap_or(true);
     let old_port = cfg.get("port").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if auto != old_auto {
-        let arg = if auto { "/ENABLE" } else { "/DISABLE" };
-        let _ = std::process::Command::new("schtasks")
-            .args(["/Change", "/TN", "DeskHUD", arg])
-            .output();
         cfg["autoRun"] = serde_json::json!(auto);
+    }
+    // Keep the "DeskHUD" logon task in sync with the checkbox: enable/disable it and
+    // re-point it at *this* exe (the program directory may have been moved).
+    {
+        let mut exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if let Some(stripped) = exe.strip_prefix("\\?\\") {
+            exe = stripped.to_string();
+        }
+        if !exe.is_empty() {
+            if auto {
+                let tr = format!("\"{}\" run", exe);
+                let ok = std::process::Command::new("schtasks")
+                    .args(["/Change", "/TN", "DeskHUD", "/ENABLE", "/TR", &tr])
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                if !ok {
+                    let _ = std::process::Command::new("schtasks")
+                        .args(["/Create", "/TN", "DeskHUD", "/TR", &tr, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"])
+                        .output();
+                }
+            } else {
+                let _ = std::process::Command::new("schtasks")
+                    .args(["/Change", "/TN", "DeskHUD", "/DISABLE"])
+                    .output();
+            }
+        }
     }
     if port.trim() != old_port {
         cfg["port"] = serde_json::json!(port.trim());
