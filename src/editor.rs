@@ -1259,6 +1259,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_PAINT_ => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
+            // Clear the whole client area first so a previously drawn (larger) preview
+            // can never leave leftovers after switching themes.
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            FillRect(hdc, &rc, GetSysColorBrush(5)); // COLOR_WINDOW
             draw_preview(hdc);
             EndPaint(hwnd, &ps);
             0
