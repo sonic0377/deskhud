@@ -1,17 +1,17 @@
 # usbmonitor-rs — Rust rewrite of UsbMonitor (3.5" USB secondary screen)
 
 ## 目标
-用 Rust 全功能重写 `I:\35inchNEW\UsbMonitor.exe`（.NET WinForms，3.5 寸 USB 副屏控制软件）。
+用 Rust 全功能重写 `图灵智显（TURZX）3.5 寸 USB 副屏（320×480，USB CDC 115200 8N1）控制程序UsbMonitor.exe`（.NET WinForms，3.5 寸 USB 副屏控制软件）。
 痛点：1) 崩溃退出 2) 重启后自启加载慢 3) 不支持显卡功耗（AMD RX 9070 XT）
 
 ## 环境（已就绪）
-- 源程序：`I:\35inchNEW\UsbMonitor.exe`（1.44 MB .NET assembly，名 `usb_hid` 1.0.0.0）
+- 源程序：`图灵智显（TURZX）3.5 寸 USB 副屏（320×480，USB CDC 115200 8N1）控制程序UsbMonitor.exe`（1.44 MB .NET assembly，名 `usb_hid` 1.0.0.0）
 - 反编译：`ilspycmd 11.3.0`（dotnet SDK 8+10 装在 `%LOCALAPPDATA%\Microsoft\dotnet`，工具在 `~\.dotnet\tools\.store\ilspycmd\...`）
 - 反编译输出：`~/AppData/Local/hermes/cache/scratch/decomp`（29 .cs, 64k 行）
 - 明文化（n.b 字符串已解密替换）：`.../scratch/decomp_plain`
 - 字符串解密结果：`.../scratch/strings_result.json`（872 条）
 - Rust：rustup + stable-x86_64-pc-windows-msvc + VS Build Tools 2022 (MSVC 14.44) — cargo build 已验证通过
-- 本工程：`I:\35inchNEW\usbmonitor-rs`（cargo init，hello world 能编能跑）
+- 本工程：`usbmonitor-rs`（cargo init，hello world 能编能跑）
 
 ## 原程序结构
 - 混淆：Dotfuscator（控制流平坦化 + 字符串加密 `n.b("密文", 密钥)`，反射调用 `n.b` 可解密）
@@ -22,7 +22,7 @@
   - `usb_hid/M_Data.cs` 4.7k — 传感器数据模型
   - `usb_hid/SettingForm.cs` 2.9k、`ArchBar.cs` 1.9k、`TItem.cs` 1.6k、`ThemeConfig.cs` 1.5k、`StatuBar.cs` 1.3k、`AppConfig.cs` 1.2k、`FontConfig.cs`、`TGroup.cs`、`ScreenTip.cs`、`PreviewTheme.cs`
 - 引用程序集：System.Management(WMI), NAudio, BouncyCastle.Crypto, Newtonsoft.Json, Microsoft.Win32.TaskScheduler
-- 启动方式：计划任务 `UsbMonitor`，LogonTrigger → `I:\35inchNEW\UsbMonitor.exe -auto`，最高权限、交互式
+- 启动方式：计划任务 `UsbMonitor`，LogonTrigger → `UsbMonitor.exe -auto`，最高权限、交互式
 
 ## 设备 / 串口
 - 屏幕设备：`USB\VID_1A86&PID_5722\USB35INCHIPSV2` → **USB 串口 (CDC) COM3**（不是 HID）
@@ -129,7 +129,7 @@ wait 500ms
 - 可用 PowerShell ResourceManager("k", asm) 提取（GetObject("GeForce_Bold") / ("Roboto_Regular_14")）
 
 ### 传感器来源（重要）
-- **`I:\35inchNEW\msvcr120d.dll` 其实是 HWiNFO32 Client Library**（HWiNFO SDK DLL, v8.27）→ CPU温度/风扇/功耗/频率走 HWiNFO 共享内存；本机未装 HWiNFO → 这些原本就没数据
+- **`msvcr120d.dll` 其实是 HWiNFO32 Client Library**（HWiNFO SDK DLL, v8.27）→ CPU温度/风扇/功耗/频率走 HWiNFO 共享内存；本机未装 HWiNFO → 这些原本就没数据
 - GPU：NVML（NVIDIA only）→ AMD 无效；我们 Rust 用 ADL 已解决（BOARD_POWER 73）
 - 其它：WMI Win32_SerialPort（串口枚举）、Win32_DiskDrive、DriveInfo、PerformanceCounter?（没看到）
 - Rust 计划：CpuLoad=GetSystemTimes，CpuFreq=CallNtPowerInformation，RAM=GlobalMemoryStatusEx，GPU=ADL，Time/Date=系统时间，HDD/Volume/Net/Weather 后补
@@ -195,7 +195,7 @@ Rust 工程 `I:\35inchNEW\usbmonitor-rs`：
 - 路径相对 exe：fonts=exe_dir/assets/fonts；dll=exe_dir/msvcr120d.dll
 - 测试时 target/debug 下也复制了 assets/config.json/msvcr120d.dll
 - 运行正常：`usbmonitor.exe run config.json themes COM3`（需管理员）→ 稳定跑
-- 原计划任务 "UsbMonitor": I:\35inchNEW\UsbMonitor.exe -auto，Logon 触发，Highest
+- 原计划任务 "UsbMonitor": UsbMonitor.exe -auto，Logon 触发，Highest
   → 待改为我们的 exe（否则开机跑原版）
 
 ## 待做
@@ -212,7 +212,7 @@ Rust 工程 `I:\35inchNEW\usbmonitor-rs`：
 - release 构建 + dist/（usbmonitor.exe 3.2MB + config.json + msvcr120d.dll + themes/ 14MB）
   无参数 `run` 默认取 exe 目录的 config.json / themes / COM3
 - 串口掉线自动重连（reconnect 循环 + init_screen，prev 重置为 None 触发整屏重发）
-- 计划任务 UsbMonitor 动作已改为：I:\35inchNEW\usbmonitor-rs\dist\usbmonitor.exe  run
+- 计划任务 UsbMonitor 动作已改为：usbmonitor-rs\dist\usbmonitor.exe  run
   WorkingDirectory=dist，RunLevel=Highest；Start-ScheduledTask 验证 pid 起来
 - 剩余：网速(InternetUp/Down)、音量(Volume/VulomeLoad)、HDDLoad、天气(qweatherapi 金华101210901)、
   ArchBar/StatuBar 渲染、托盘图标/退出、设置界面、串口自动枚举
@@ -280,7 +280,7 @@ RAM、HDD temp、HDDLoad、GPU(ADL 含功耗)、音量、网速、时间日期�
 - 调试: usbmonitor.exe hwinfo (需管理员) 列出全部 HWiNFO 读数
 
 ## HWiNFO 共享内存 (hwshm.rs) — 首选 GPU 数据源
-- 用户机器上有 HWiNFO 便携版: F:\图吧工具箱\tools\综合检测\hwinfo\HWiNFO64.exe (v8.50)
+- 用户机器上有 HWiNFO 便携版: 图吧工具箱\tools\综合检测\hwinfo\HWiNFO64.exe (v8.50)
 - 关键: 便携版 INI 键名是 SensorsSM=1 (不是 SharedMemorySupport); SensorsOnly=1 已存在。已改 INI (备份 HWiNFO64.INI.bak)
 - 共享内存: Global\HWiNFO_SENS_SM2  (OpenFileMappingW FILE_MAP_READ 即可, 无需管理员)
 - 布局: 44字节 packed 头 (magic "HWiS", poll_time@0x0C, off/size/count 各段), 步长用头里给的 (v8.50: sensor 392, reading 460)
