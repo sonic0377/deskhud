@@ -12,6 +12,7 @@ const WM_TRAYICON: u32 = WM_APP + 1;
 const ID_EXIT: u32 = 1001;
 const ID_SETTINGS: u32 = 1002;
 const ID_EDITOR: u32 = 1003;
+const ID_SIM: u32 = 1004;
 
 static CONFIG_PATH: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 static REQ_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -118,6 +119,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 if let Some(p) = CONFIG_PATH.lock().unwrap().clone() {
                     crate::editor::show(p);
                 }
+            } else if id == ID_SIM {
+                open_sim();
             }
             0
         }
@@ -136,6 +139,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn open_sim() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).arg("sim").spawn();
     }
 }
 
@@ -167,6 +176,8 @@ unsafe fn show_menu(hwnd: HWND) {
         if let Some(p) = CONFIG_PATH.lock().unwrap().clone() {
             crate::settings::show(p);
         }
+    } else if cmd as u32 == ID_SIM {
+        open_sim();
     } else if cmd as u32 == ID_EDITOR {
         if let Some(p) = CONFIG_PATH.lock().unwrap().clone() {
             crate::editor::show(p);
