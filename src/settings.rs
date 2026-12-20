@@ -155,7 +155,7 @@ unsafe fn run_window() {
         cbClsExtra: 0,
         cbWndExtra: 0,
         hInstance: hinst,
-        hIcon: 0,
+        hIcon: LoadIconW(hinst, 1 as *const u16),
         hCursor: LoadCursorW(0, 32512 as *const u16),
         hbrBackground: 6,
         lpszMenuName: std::ptr::null(),

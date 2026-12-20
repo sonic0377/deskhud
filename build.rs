@@ -17,6 +17,7 @@ fn main() {
 </assembly>
 "#,
         );
+        res.set_icon("assets/app.ico");
         if let Err(e) = res.compile() {
             println!("cargo:warning=winresource compile failed: {e}");
         }

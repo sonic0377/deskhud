@@ -68,10 +68,9 @@ unsafe fn run_tray() {
         return;
     }
 
-    // Use the original app's icon if present, otherwise the default application icon.
-    let exe: Vec<u16> = "I:\\35inchNEW\\UsbMonitor.exe\0".encode_utf16().collect();
-    let mut hicon = ExtractIconW(hinst, exe.as_ptr(), 0);
-    if hicon == 0 || hicon == 1 {
+    // Our own embedded icon (resource id 1, see build.rs); fall back to the stock app icon.
+    let mut hicon = LoadIconW(hinst, 1 as *const u16);
+    if hicon == 0 {
         hicon = LoadIconW(0, 32512 as *const u16);
     }
 
