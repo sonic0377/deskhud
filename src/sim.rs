@@ -112,6 +112,7 @@ pub fn run(cfg_path: &Path, themes_dir: &Path, only_theme: Option<&str>) -> Resu
     let theme = crate::theme::Theme::load(&dir.join("theme.json"))?;
     let (w, h) = if theme.is_lanscape { (480usize, 320usize) } else { (320usize, 480usize) };
     let sensors = crate::sensors::Sensors::new();
+    crate::weather::spawn();
     SIM.with(|cell| {
         *cell.borrow_mut() = Some(SimCtx { theme, dir, sensors, cfg, w, h, px: vec![0xFF00_0000; w * h] });
     });
