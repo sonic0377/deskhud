@@ -34,7 +34,7 @@ pub fn start(config_path: std::path::PathBuf) {
 
 unsafe fn run_tray() {
     let hinst = GetModuleHandleW(std::ptr::null());
-    let cls: Vec<u16> = "UsbMonitorRSTray\0".encode_utf16().collect();
+    let cls: Vec<u16> = "DeskHUDTray\0".encode_utf16().collect();
     let wc = WNDCLASSW {
         style: 0,
         lpfnWndProc: Some(wnd_proc),
@@ -48,7 +48,7 @@ unsafe fn run_tray() {
         lpszClassName: cls.as_ptr(),
     };
     RegisterClassW(&wc);
-    let title: Vec<u16> = "UsbMonitorRS\0".encode_utf16().collect();
+    let title: Vec<u16> = "DeskHUD\0".encode_utf16().collect();
     let hwnd = CreateWindowExW(
         0,
         cls.as_ptr(),
@@ -81,7 +81,7 @@ unsafe fn run_tray() {
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYICON;
     nid.hIcon = hicon;
-    let tip: Vec<u16> = "UsbMonitor".encode_utf16().collect();
+    let tip: Vec<u16> = "DeskHUD".encode_utf16().collect();
     for (i, c) in tip.iter().take(127).enumerate() {
         nid.szTip[i] = *c;
     }

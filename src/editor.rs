@@ -189,7 +189,7 @@ unsafe fn add(parent: HWND, class: &str, text: &str, style: u32, x: i32, y: i32,
 
 unsafe fn run_window() {
     let hinst = GetModuleHandleW(std::ptr::null());
-    let cls = wide("UsbMonitorRSEditor2");
+    let cls = wide("DeskHUDEditor");
     let wc = WNDCLASSW {
         style: 0,
         lpfnWndProc: Some(wnd_proc),
@@ -582,7 +582,7 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
 unsafe fn prompt_name(owner: HWND, default_text: &str) -> Option<String> {
     *PROMPT_RES.lock().unwrap() = None;
     let hinst = GetModuleHandleW(std::ptr::null());
-    let cls = wide("UsbMREditorPrompt");
+    let cls = wide("DeskHUDPrompt");
     let wc = WNDCLASSW {
         style: 0,
         lpfnWndProc: Some(prompt_proc),

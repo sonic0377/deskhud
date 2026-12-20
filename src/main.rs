@@ -185,7 +185,7 @@ fn main() {
             }
         }
         _ => {
-            println!("usbmonitor-rs");
+            println!("DeskHUD");
             println!("  gpu                       read AMD GPU metrics (ADL)");
             println!("  screen-test [COM]         init + colour-block test image");
             println!("  render-test <theme_dir> [COM]  render a converted theme and push it");
@@ -196,7 +196,7 @@ fn main() {
 
 fn already_running() -> bool {
     unsafe {
-        let name: Vec<u16> = "Local\\UsbMonitorRS\0".encode_utf16().collect();
+        let name: Vec<u16> = "Local\\DeskHUD\0".encode_utf16().collect();
         let h = windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         let err = windows_sys::Win32::Foundation::GetLastError();
         if h == 0 {
@@ -209,8 +209,8 @@ fn already_running() -> bool {
 
 fn run(cfg: &str, themes: &str, port: &str) -> Result<(), String> {
     if already_running() {
-        let t: Vec<u16> = "usbmonitor 已在运行（见托盘图标）\0".encode_utf16().collect();
-        let c: Vec<u16> = "usbmonitor\0".encode_utf16().collect();
+        let t: Vec<u16> = "DeskHUD 已在运行（见托盘图标）\0".encode_utf16().collect();
+        let c: Vec<u16> = "DeskHUD\0".encode_utf16().collect();
         unsafe {
             windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(0, t.as_ptr(), c.as_ptr(), 0);
         }

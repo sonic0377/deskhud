@@ -148,7 +148,7 @@ const WM_SETFONT_: u32 = 0x0030;
 
 unsafe fn run_window() {
     let hinst = GetModuleHandleW(std::ptr::null());
-    let cls = wide("UsbMonitorRSSettings");
+    let cls = wide("DeskHUDSettings");
     let wc = WNDCLASSW {
         style: 0,
         lpfnWndProc: Some(wnd_proc),
@@ -163,7 +163,7 @@ unsafe fn run_window() {
     };
     RegisterClassW(&wc);
 
-    let title = wide("UsbMonitor 设置");
+    let title = wide("DeskHUD 设置");
     let hwnd = CreateWindowExW(
         0,
         cls.as_ptr(),
@@ -270,7 +270,7 @@ unsafe fn save_settings(hwnd: HWND) {
     if auto != old_auto {
         let arg = if auto { "/ENABLE" } else { "/DISABLE" };
         let _ = std::process::Command::new("schtasks")
-            .args(["/Change", "/TN", "UsbMonitor", arg])
+            .args(["/Change", "/TN", "DeskHUD", arg])
             .output();
         cfg["autoRun"] = serde_json::json!(auto);
     }

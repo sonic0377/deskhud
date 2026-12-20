@@ -1,4 +1,4 @@
-# usbmonitor-rs
+# deskhud
 
 图灵智显（TURZX）3.5 寸 USB 副屏（320×480，USB CDC 115200 8N1）控制程序的 Rust 重写版：
 原生 Win32 界面、HWiNFO SDK 传感器、主题编辑器、天气、托盘。
@@ -25,14 +25,14 @@ cargo build --release
 部署布局（`dist/`）：
 
 ```
-usbmonitor.exe       主程序
+deskhud.exe       主程序
 config.json          配置
 msvcr120d.dll        HWiNFO SDK（需自行放置，未随仓库分发）
 fonts/*.ttf          可选字体（缺失时使用内嵌回退字体）
 themes/              主题（由原版 .data 转换，未随仓库分发）
 ```
 
-常用子命令：`usbmonitor.exe run`（默认）、`sensors`、`gpu`、`weather`、`fonts`、`raw 108`、`editor`。
+常用子命令：`deskhud.exe run`（默认）、`sensors`、`gpu`、`weather`、`fonts`、`raw 108`、`editor`。
 
 ## 文档
 
