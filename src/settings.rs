@@ -107,7 +107,7 @@ fn load_state() -> SettingsState {
         bright: cfg.get("blkValue").and_then(|v| v.as_i64()).unwrap_or(128) as usize,
         mirror: cfg.get("mirrorMode").and_then(|v| v.as_bool()).unwrap_or(false),
         rot: cfg.get("rotation").and_then(|v| v.as_i64()).unwrap_or(0) as usize,
-        autostart: cfg.get("autoRun").and_then(|v| v.as_bool()).unwrap_or(true),
+        autostart: cfg.get("autoRun").and_then(|v| v.as_bool()).unwrap_or(false),
         port: cfg.get("port").and_then(|v| v.as_str()).unwrap_or("").to_string(),
         city: {
             let la = cfg.get("weatherLat").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -265,7 +265,7 @@ unsafe fn save_settings(hwnd: HWND) {
     let city = SendMessageW(GetDlgItem(hwnd, IDC_COMBO_CITY as i32), CB_GETCURSEL_, 0, 0) as i64;
     let port = control_text(GetDlgItem(hwnd, IDC_EDIT_PORT as i32));
     let auto = SendMessageW(GetDlgItem(hwnd, IDC_CHK_AUTO as i32), BM_GETCHECK_, 0, 0) != 0;
-    let old_auto = cfg.get("autoRun").and_then(|v| v.as_bool()).unwrap_or(true);
+    let old_auto = cfg.get("autoRun").and_then(|v| v.as_bool()).unwrap_or(false);
     let old_port = cfg.get("port").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if auto != old_auto {
         cfg["autoRun"] = serde_json::json!(auto);
