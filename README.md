@@ -7,6 +7,8 @@
 
 - 渲染原版主题（`themes/<名字>/theme.json` + 图片）：分组背景/文字项、进度条、弧形条、OSD 图片；GDI+ 逐字符绘制（Center/Center），与 WinForms 原版对齐；`'x'` 作空占位实现右对齐
 - 传感器：CPU 温度/功耗/频率/风扇（HWiNFO SDK `msvcr120d.dll`）、GPU 温度/热点/显存温度/频率/占用/功耗（HWiNFO SDK 优先 → HWiNFO 共享内存 → NVIDIA NVML → AMD ADL）、内存、磁盘、网速、音量、时间日期
+- 历史曲线：theme.json 的 `graphList` 可画最近 N 个采样的折线图（借鉴 turing-smart-screen-python 的 LINE_GRAPH）
+- 模拟屏：`deskhud.exe sim` 打开一个窗口实时渲染主题，无需连接硬件
 - 天气：Open-Meteo（免 key），格式仿原版 ` 晴  北风3级  25℃`
 - 串口自动检测（VID `1A86` / PID `5722`），掉线自动重连
 - 托盘图标：设置… / 主题编辑器… / 退出

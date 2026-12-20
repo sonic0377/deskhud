@@ -14,6 +14,7 @@ mod proto;
 mod render;
 mod sensors;
 mod settings;
+mod sim;
 mod theme;
 mod tray;
 mod weather;
@@ -176,6 +177,18 @@ fn main() {
                 Err(e) => println!("run failed: {e}"),
             }
         }
+        Some("sim") => {
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            let cfg = args.get(2).map(|s| s.to_string()).unwrap_or_else(|| exe_dir.join("config.json").to_string_lossy().to_string());
+            let themes = args.get(3).map(|s| s.to_string()).unwrap_or_else(|| exe_dir.join("themes").to_string_lossy().to_string());
+            let only = args.get(4).map(|s| s.as_str());
+            if let Err(e) = sim::run(std::path::Path::new(&cfg), std::path::Path::new(&themes), only) {
+                println!("sim failed: {e}");
+            }
+        }
         Some("render-test") => {
             let theme_dir = args.get(2).map(|s| s.as_str()).unwrap_or("");
             let port = args.get(3).map(|s| s.as_str()).unwrap_or("COM3");
@@ -189,6 +202,7 @@ fn main() {
             println!("  gpu                       read AMD GPU metrics (ADL)");
             println!("  screen-test [COM]         init + colour-block test image");
             println!("  render-test <theme_dir> [COM]  render a converted theme and push it");
+            println!("  sim [cfg themes themeName]      simulated display window (no hardware)");
         }
     }
 }

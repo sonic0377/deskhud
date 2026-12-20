@@ -1,7 +1,8 @@
 use crate::gditext::TextRender;
 use crate::theme::Theme;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 pub struct Canvas {
     pub w: usize,
@@ -186,6 +187,109 @@ fn b64(s: &str) -> Vec<u8> {
     base64::engine::general_purpose::STANDARD.decode(s).unwrap_or_default()
 }
 
+
+fn graph_hist() -> &'static Mutex<HashMap<String, VecDeque<f32>>> {
+    static H: OnceLock<Mutex<HashMap<String, VecDeque<f32>>>> = OnceLock::new();
+    H.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn fill_rect(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, col: u16) {
+    for yy in y..y + h {
+        if yy < 0 || yy >= c.h as i32 {
+            continue;
+        }
+        for xx in x..x + w {
+            if xx < 0 || xx >= c.w as i32 {
+                continue;
+            }
+            c.px[yy as usize * c.w + xx as usize] = col;
+        }
+    }
+}
+
+fn draw_line(c: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32, width: i32, col: u16) {
+    let dx = (x1 - x0).abs();
+    let dy = -(y1 - y0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut err = dx + dy;
+    let (mut x, mut y) = (x0, y0);
+    let r = width / 2;
+    loop {
+        for oy in -r..=r {
+            for ox in -r..=r {
+                let (px, py) = (x + ox, y + oy);
+                if px >= 0 && py >= 0 && (px as usize) < c.w && (py as usize) < c.h {
+                    c.px[py as usize * c.w + px as usize] = col;
+                }
+            }
+        }
+        if x == x1 && y == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+    }
+}
+
+/// Draw the theme's `graphList` history line graphs (values come from `vals`, one sample per render).
+fn draw_graphs(c: &mut Canvas, th: &Theme, vals: &HashMap<String, String>) {
+    if th.graph_list.is_empty() {
+        return;
+    }
+    {
+        let mut h = graph_hist().lock().unwrap();
+        for g in &th.graph_list {
+            if !g.enabled {
+                continue;
+            }
+            if let Some(v) = vals.get(&g.item_name).and_then(|s| s.trim().parse::<f32>().ok()) {
+                let cap = g.samples.max(2) as usize;
+                let e = h.entry(g.item_name.clone()).or_default();
+                while e.len() >= cap {
+                    e.pop_front();
+                }
+                e.push_back(v);
+            }
+        }
+    }
+    let h = graph_hist().lock().unwrap();
+    for g in &th.graph_list {
+        if !g.enabled || g.width < 2 || g.height < 2 {
+            continue;
+        }
+        if g.back_color[3] != 0 {
+            fill_rect(c, g.pos_x, g.pos_y, g.width, g.height, rgb565(g.back_color[0], g.back_color[1], g.back_color[2]));
+        }
+        let Some(series) = h.get(&g.item_name) else { continue };
+        let n = series.len().min(g.width as usize);
+        if n < 2 {
+            continue;
+        }
+        let maxv = if g.max_value > 0.0 { g.max_value } else { 100.0 };
+        let col = rgb565(g.color[0], g.color[1], g.color[2]);
+        let lw = g.line_width.max(1);
+        let step = (g.width - 1) as f32 / (n - 1) as f32;
+        let mut prev: Option<(i32, i32)> = None;
+        for (i, v) in series.iter().rev().take(n).enumerate() {
+            let vv = v.clamp(0.0, maxv);
+            let px = g.pos_x + g.width - 1 - (i as f32 * step) as i32;
+            let py = g.pos_y + g.height - 1 - (vv / maxv * (g.height - 1) as f32) as i32;
+            if let Some((ox, oy)) = prev {
+                draw_line(c, ox, oy, px, py, lw, col);
+            }
+            prev = Some((px, py));
+        }
+    }
+}
+
 /// Compose a whole theme into a 480x320 / 320x480 RGB565 canvas.
 
 /// Nearest blocking element to the right of a long-text item (other text items, bars, arches)
@@ -321,5 +425,6 @@ pub fn render_theme(
         draw_arch(&mut c, a, pct);
     }
 
+    draw_graphs(&mut c, th, vals);
     Ok(c)
 }

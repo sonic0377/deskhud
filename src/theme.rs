@@ -85,6 +85,29 @@ pub struct TArch {
     pub item: ItemProps,
 }
 
+
+/// History line-graph element (inspired by turing-smart-screen-python's LINE_GRAPH).
+/// Plots the last `samples` values of a numeric metric (`itemName`, e.g. CpuLoad / GpuLoad).
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TGraph {
+    pub enabled: bool,
+    pub item_name: String,
+    pub pos_x: i32,
+    pub pos_y: i32,
+    pub width: i32,
+    pub height: i32,
+    /// number of history points to keep (default 60)
+    pub samples: i32,
+    /// fixed full-scale value; <= 0 means 100
+    pub max_value: f32,
+    /// line thickness in pixels (default 1)
+    pub line_width: i32,
+    pub color: [u8; 4],
+    /// optional background fill; alpha 0 = transparent
+    pub back_color: [u8; 4],
+}
+
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Theme {
@@ -108,6 +131,8 @@ pub struct Theme {
     pub group_list: Vec<TGroup>,
     pub bar_list: Vec<TBar>,
     pub arch_list: Vec<TArch>,
+    #[serde(default)]
+    pub graph_list: Vec<TGraph>,
 }
 
 impl Theme {

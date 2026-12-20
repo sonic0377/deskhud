@@ -336,3 +336,15 @@ RAM、HDD temp、HDDLoad、GPU(ADL 含功耗)、音量、网速、时间日期�
   温度/风扇差:
   edge 40 vs 32-34, hotspot 78.8 vs 72-75, mem 64 vs 52-54, 风扇 1592 vs 714-883 RPM —— 读数早 2 分钟, 还在爬升
 - AMD FPS.Latency*.CSV 只记录游戏类应用（WebGL 浏览器页面显示 N/A），无功耗列；同目录 Hardware.*.CSV 才有
+
+
+## 借鉴 turing-smart-screen-python (TSS) 的整合（2026-12-20）
+- 模拟屏: `deskhud.exe sim [cfg] [themes] [themeName]` -> Win32 窗口每秒渲染当前主题（不需要硬件/串口）
+  实现: src/sim.rs（thread_local SimCtx + WM_TIMER 重新渲染 + StretchDIBits，TextRender 每帧新建）
+- 历史曲线: theme.json 新增可选字段 `graphList`: [{enabled,itemName,posX,posY,width,height,samples,maxValue,lineWidth,color,backColor}]
+  - itemName 为数字型指标名（CpuLoad/GpuLoad/CpuTemp/GpuPower/GpuFreq/... 能 parse 成 f32 的）
+  - render.rs: 静态历史 HashMap<String, VecDeque<f32>>（每次 render_theme 推入当前值, 最多 samples 个）；
+    折线从右到左画（最新在右边缘），maxValue<=0 时按 100 满量程
+  - 已用 GraphDemo 测试主题在模拟屏上调通
+- 未采纳: 每项独立 INTERVAL、命令型自定义数据源、Ping/Uptime、多型号协议 rev B/C/D、背板 RGB LED
+- 许可: TSS 是 GPL-3.0，只借鉴思路/协议事实，没复制代码
