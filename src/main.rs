@@ -27,7 +27,7 @@ fn main() {
     match args.get(1).map(|s| s.as_str()) {
         Some("hwtime") => {
             let t0 = std::time::Instant::now();
-            if let Ok(h) = hwinfo::Hwinfo::open("I:\\35inchNEW\\msvcr120d.dll") {
+            if let Ok(h) = hwinfo::Hwinfo::open(&hwinfo::default_dll_path()) {
                 println!("open {} ms", t0.elapsed().as_millis());
                 for i in 0..3 {
                     let t = std::time::Instant::now();
@@ -37,7 +37,7 @@ fn main() {
             }
         }
         Some("hwpow") => {
-            if let Ok(h) = hwinfo::Hwinfo::open("I:\\35inchNEW\\msvcr120d.dll") {
+            if let Ok(h) = hwinfo::Hwinfo::open(&hwinfo::default_dll_path()) {
                 for d in 0..h.device_count().min(32) {
                     h.select(d);
                     for kind in ["temp", "clock", "usage", "power"] {
@@ -51,7 +51,7 @@ fn main() {
             }
         }
         Some("hwinfo") => {
-            match hwinfo::Hwinfo::open("I:\\35inchNEW\\msvcr120d.dll") {
+            match hwinfo::Hwinfo::open(&hwinfo::default_dll_path()) {
                 Ok(h) => {
                     println!("devices: {}", h.device_count());
                     for r in h.scan() {

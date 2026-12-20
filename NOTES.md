@@ -153,7 +153,7 @@ wait 500ms
 
 ## 进度（2026-12-19 深夜）
 
-Rust 工程 `I:\35inchNEW\usbmonitor-rs`：
+Rust 工程（仓库根目录）：
 - `src/proto.rs` 协议头编码；`src/device.rs` 串口（115200 8N1 DTR/RTS，30s 超时）
 - `src/adl.rs` AMD ADL 读 GPU（功耗/温度/频率/占用/风扇）
 - `src/sensors.rs` CpuLoad=GetSystemTimes, CpuFreq=CallNtPowerInformation,
@@ -330,7 +330,7 @@ RAM、HDD temp、HDDLoad、GPU(ADL 含功耗)、音量、网速、时间日期�
 - 2,484,720 字节, md5 6fe25d839c312156fb8a4c2a1669fd0e（旧 2,361,264 / 0d3ef547...）
 - PE32+ x64, 导出名 HWiNFO64.dll, 编译 2026-11-04; 节区 UPX0/UPX1/.rsrc（与旧版一样 UPX 压缩）
 - 导出 730 个（序号 base 1, 与旧版同布局, 我们用的序号 RVA 整体 +0x10000 左右）; 其中 129 个带名字（旧 0 个）: ctl*（ctlInit/ctlEnumerateDevices/ctlFanGetState/ctlMemoryGetState/ctlOverclock...）与 HWi32_GetMemoryModuleManufSdram
-- 替换: dist\msvcr120d.dll 与 I:\35inchNEW\msvcr120d.dll 均换新版, 旧版备份 msvcr120d.old.dll; 无需改代码
+- 替换: dist\msvcr120d.dll 与上一级目录 ..\msvcr120d.dll 均换新版, 旧版备份 msvcr120d.old.dll; 无需改代码
 - 核对（满载, AMD 面板 Hardware CSV 10:15:14-25 vs 我们 10:13:30）:
   BRD PWR AMD 均值 310.9 (281-343) vs 我们 309.2/316.7W; SCLK 2678 vs 2665/2835; 占用 89.5 vs 88/95; MCLK 909=909; 电压 953 vs 953/962mV
   温度/风扇差:

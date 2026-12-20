@@ -116,12 +116,7 @@ impl Sensors {
             hwshm: HwShm::open(),
             gpu: GpuMetrics::default(),
             hw: {
-                let dll = std::env::current_exe()
-                    .ok()
-                    .and_then(|p| p.parent().map(|d| d.join("msvcr120d.dll")))
-                    .filter(|p| p.exists())
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "I:\\35inchNEW\\msvcr120d.dll".to_string());
+                let dll = crate::hwinfo::default_dll_path();
                 Hwinfo::open(&dll).ok()
             },
             cpu_temp: None,

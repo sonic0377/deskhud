@@ -16,6 +16,26 @@
 //!   #730 double(i,i,char*,i32)  usage
 //!   #663 int(i,i,char*,i32)     fan rpm
 //!   #139 double(i,i,char*,i,i,char*,i)
+/// Locate the HWiNFO SDK dll: look for `msvcr120d.dll` next to the exe, then up to 3
+/// parent directories. Returns an empty string when nothing is found.
+pub fn default_dll_path() -> String {
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent().map(|p| p.to_path_buf());
+        for _ in 0..4 {
+            match &dir {
+                Some(d) => {
+                    let c = d.join("msvcr120d.dll");
+                    if c.exists() {
+                        return c.to_string_lossy().to_string();
+                    }
+                    dir = d.parent().map(|p| p.to_path_buf());
+                }
+                None => break,
+            }
+        }
+    }
+    String::new()
+}
 
 use std::ffi::c_void;
 
