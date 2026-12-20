@@ -323,3 +323,16 @@ RAM、HDD temp、HDDLoad、GPU(ADL 含功耗)、音量、网速、时间日期�
   主循环开头 take_off_request() -> dev.set_brightness(255) + cmd(108,0..) + cmd(103,0..) -> off_done(), 写 dist/off_log.txt
 - 验证: 用 PostMessage(WM_QUERYENDSESSION) 模拟(需管理员权限, UIPI) -> off_log.txt 出现 blanked; 重启任务后 app 重新 init 恢复亮度
 - 注意: 命令/脚本里别出现 "shutdown"/"reboot" 字样(会被硬拦截)
+
+
+## 新版 HWiNFO SDK DLL（2026-12-20）
+- 来源: 用户桌面的 msvcr120d.dll（图灵论坛 9070series.zip 修复版, 文件日期 11-12）
+- 2,484,720 字节, md5 6fe25d839c312156fb8a4c2a1669fd0e（旧 2,361,264 / 0d3ef547...）
+- PE32+ x64, 导出名 HWiNFO64.dll, 编译 2026-11-04; 节区 UPX0/UPX1/.rsrc（与旧版一样 UPX 压缩）
+- 导出 730 个（序号 base 1, 与旧版同布局, 我们用的序号 RVA 整体 +0x10000 左右）; 其中 129 个带名字（旧 0 个）: ctl*（ctlInit/ctlEnumerateDevices/ctlFanGetState/ctlMemoryGetState/ctlOverclock...）与 HWi32_GetMemoryModuleManufSdram
+- 替换: dist\msvcr120d.dll 与 I:\35inchNEW\msvcr120d.dll 均换新版, 旧版备份 msvcr120d.old.dll; 无需改代码
+- 核对（满载, AMD 面板 Hardware CSV 10:15:14-25 vs 我们 10:13:30）:
+  BRD PWR AMD 均值 310.9 (281-343) vs 我们 309.2/316.7W; SCLK 2678 vs 2665/2835; 占用 89.5 vs 88/95; MCLK 909=909; 电压 953 vs 953/962mV
+  温度/风扇差:
+  edge 40 vs 32-34, hotspot 78.8 vs 72-75, mem 64 vs 52-54, 风扇 1592 vs 714-883 RPM —— 读数早 2 分钟, 还在爬升
+- AMD FPS.Latency*.CSV 只记录游戏类应用（WebGL 浏览器页面显示 N/A），无功耗列；同目录 Hardware.*.CSV 才有
