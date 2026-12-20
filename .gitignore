@@ -1,0 +1,6 @@
+/target
+/dist
+/themes
+*.log
+*.txt
+msvcr120d.dll

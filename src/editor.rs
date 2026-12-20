@@ -1,0 +1,1292 @@
+//! Theme editor: left = item list + property fields, right = live preview (same renderer as the
+//! device). Drag an item in the preview to move it. "应用" writes theme.json and the render
+//! thread reloads (the 3.5" screen follows).
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::Mutex;
+
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, ReleaseCapture, SetCapture, SetFocus};
+use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OPENFILENAMEW};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+static HWDN: AtomicIsize = AtomicIsize::new(0);
+static CONFIG_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+static STATE: Mutex<Option<Ctx>> = Mutex::new(None);
+
+#[derive(Clone, Copy, Debug)]
+enum Sel {
+    GroupItem(usize, usize),
+    Bar(usize),
+    Arch(usize),
+}
+
+struct Ctx {
+    themes_dir: PathBuf,
+    theme_names: Vec<String>,
+    theme_dir: PathBuf,
+    theme: crate::theme::Theme,
+    sels: Vec<Sel>,
+    labels: Vec<String>,
+    fams: Vec<String>,
+    pw: i32,
+    ph: i32,
+    ox: i32,
+    oy: i32,
+    preview: Vec<u32>,
+    selected: Option<usize>,
+    dragging: bool,
+    drag_sel: Option<usize>,
+    drag_dx: i32,
+    drag_dy: i32,
+}
+
+const WS_CHILD_: u32 = 0x4000_0000;
+const WS_VISIBLE_: u32 = 0x1000_0000;
+const WS_CAPTION_: u32 = 0x00C0_0000;
+const WS_SYSMENU_: u32 = 0x0008_0000;
+const WS_MINIMIZEBOX_: u32 = 0x0002_0000;
+const WS_VSCROLL_: u32 = 0x0020_0000;
+const WS_BORDER_: u32 = 0x0080_0000;
+const WS_TABSTOP_: u32 = 0x0001_0000;
+
+const CBS_DROPDOWNLIST_: u32 = 0x0003;
+const BS_AUTOCHECKBOX_: u32 = 0x0003;
+const BS_PUSHBUTTON_: u32 = 0;
+const ES_AUTOHSCROLL_: u32 = 0x0080;
+const LBS_NOTIFY_: u32 = 0x0001;
+
+const CB_ADDSTRING_: u32 = 0x0143;
+const CB_SETCURSEL_: u32 = 0x014E;
+const CB_GETCURSEL_: u32 = 0x0147;
+const CB_RESETCONTENT_: u32 = 0x014B;
+const LB_ADDSTRING_: u32 = 0x0180;
+const LB_SETCURSEL_: u32 = 0x0186;
+const LB_GETCURSEL_: u32 = 0x0188;
+const LB_RESETCONTENT_: u32 = 0x0184;
+const BM_SETCHECK_: u32 = 0x00F1;
+const BM_GETCHECK_: u32 = 0x00F0;
+const WM_SETFONT_: u32 = 0x0030;
+
+const IDC_THEME: usize = 301;
+const IDC_LIST: usize = 302;
+const IDC_VALUE: usize = 310;
+const IDC_X: usize = 311;
+const IDC_Y: usize = 312;
+const IDC_SIZE: usize = 313;
+const IDC_COLOR: usize = 314;
+const IDC_INTERVAL: usize = 315;
+const IDC_STRLEN: usize = 316;
+const IDC_ENABLED: usize = 317;
+const IDC_FONTFAM: usize = 318;
+const IDC_APPLY: usize = 320;
+const IDC_RELOAD: usize = 321;
+const IDC_NEWNAME: usize = 330;
+const IDC_ADDBTN: usize = 331;
+const IDC_NEWTHEME: usize = 340;
+const IDC_SETBG: usize = 341;
+const IDC_DELTHEME: usize = 342;
+
+const WM_COMMAND_: u32 = 0x0111;
+const WM_PAINT_: u32 = 0x000F;
+const WM_CLOSE_: u32 = 0x0010;
+const WM_DESTROY_: u32 = 0x0002;
+const WM_LBUTTONDOWN_: u32 = 0x0201;
+const WM_MOUSEMOVE_: u32 = 0x0200;
+const WM_LBUTTONUP_: u32 = 0x0202;
+
+const SENSOR_NAMES: &[&str] = &[
+    "GpuPower", "GpuFreq", "GpuTemp", "GpuLoad", "GpuFan", "GpuRam", "GpuRamLoad", "CpuTemp",
+    "CpuLoad", "CpuFreq", "CpuFan", "CpuPower", "RamLoad", "RamValue", "HDDLoad", "HDDTemp",
+    "Volume", "VulomeLoad", "InternetUp", "InternetDown", "Time", "Date", "userDefine1",
+    "userDefine2", "userDefine3", "userDefine4", "userDefine5", "userDefine6", "userDefine7",
+    "userDefine8", "userDefine9", "userDefine10", "userDefine11", "userDefine12", "userDefine13",
+    "userDefine14", "userDefine15", "userDefine16", "userDefine17", "userDefine18",
+    "userDefine19", "userDefine20", "userDefine21",
+];
+
+pub fn elog(msg: &str) {
+    let mut p = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("editor_log.txt")))
+        .unwrap_or_else(|| PathBuf::from("editor_log.txt"));
+    let line = format!("{}\n", msg);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&mut p) {
+        use std::io::Write;
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+/// (interval, W, H, offsetX, offsetY) per preset font size used by the theme data.
+fn size_preset(size: i32) -> Option<(i32, i32, i32, i32, i32)> {
+    match size {
+        40 => Some((22, 22, 28, 11, 17)),
+        30 => Some((18, 16, 21, 8, 13)),
+        24 => Some((14, 14, 18, 7, 11)),
+        18 => Some((11, 10, 13, 5, 8)),
+        _ => None,
+    }
+}
+
+fn default_strlen(name: &str) -> i32 {
+    match name {
+        "GpuPower" => 3,
+        "GpuFreq" => 4,
+        "CpuPower" => 3,
+        "CpuFreq" => 3,
+        "GpuTemp" | "CpuTemp" | "GpuLoad" | "CpuLoad" | "RamLoad" | "HDDLoad" | "HDDTemp" | "VulomeLoad" => 2,
+        "GpuFan" | "CpuFan" => 5,
+        "InternetUp" | "InternetDown" => 4,
+        "Time" => 5,
+        _ => 0,
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn show(config_path: PathBuf) {
+    *CONFIG_PATH.lock().unwrap() = Some(config_path);
+    let h = HWDN.load(Ordering::SeqCst);
+    if h != 0 {
+        unsafe {
+            ShowWindow(h, 5);
+            SetForegroundWindow(h);
+        }
+        return;
+    }
+    std::thread::spawn(|| unsafe { run_window() });
+}
+
+unsafe fn add(parent: HWND, class: &str, text: &str, style: u32, x: i32, y: i32, w: i32, h: i32, id: usize) -> HWND {
+    let c = wide(class);
+    let t = wide(text);
+    let hwnd = CreateWindowExW(
+        0,
+        c.as_ptr(),
+        t.as_ptr(),
+        style | WS_CHILD_ | WS_VISIBLE_,
+        x,
+        y,
+        w,
+        h,
+        parent,
+        id as isize,
+        GetModuleHandleW(std::ptr::null()),
+        std::ptr::null(),
+    );
+    if hwnd == 0 {
+        elog(&format!("CreateWindowExW({class},{text}) failed: {}", std::io::Error::last_os_error()));
+    }
+    let font = GetStockObject(DEFAULT_GUI_FONT as i32);
+    SendMessageW(hwnd, WM_SETFONT_, font as usize, 1);
+    hwnd
+}
+
+unsafe fn run_window() {
+    let hinst = GetModuleHandleW(std::ptr::null());
+    let cls = wide("UsbMonitorRSEditor2");
+    let wc = WNDCLASSW {
+        style: 0,
+        lpfnWndProc: Some(wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinst,
+        hIcon: 0,
+        hCursor: LoadCursorW(0, 32512 as *const u16),
+        hbrBackground: 6,
+        lpszMenuName: std::ptr::null(),
+        lpszClassName: cls.as_ptr(),
+    };
+    RegisterClassW(&wc);
+    let title = wide("主题编辑器");
+    let hwnd = CreateWindowExW(
+        0,
+        cls.as_ptr(),
+        title.as_ptr(),
+        WS_CAPTION_ | WS_SYSMENU_ | WS_MINIMIZEBOX_,
+        100,
+        60,
+        700,
+        620,
+        0,
+        0,
+        hinst,
+        std::ptr::null(),
+    );
+    if hwnd == 0 {
+        return;
+    }
+    HWDN.store(hwnd, Ordering::SeqCst);
+
+    add(hwnd, "STATIC", "主题", 0, 8, 10, 40, 20, 0);
+    let cb = add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 55, 8, 270, 300, IDC_THEME);
+    add(hwnd, "LISTBOX", "", LBS_NOTIFY_ | WS_VSCROLL_ | WS_BORDER_ | WS_TABSTOP_, 8, 40, 320, 280, IDC_LIST);
+
+    let mut y = 328;
+    let lab = |t: &str, x: i32, y: i32, w: i32| {
+        add(hwnd, "STATIC", t, 0, x, y, w, 20, 0);
+    };
+    lab("文本", 8, y, 40);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 50, y - 2, 278, 22, IDC_VALUE);
+    y += 28;
+    lab("X", 8, y + 2, 20);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 30, y, 60, 22, IDC_X);
+    lab("Y", 100, y + 2, 20);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 122, y, 60, 22, IDC_Y);
+    lab("字号", 192, y + 2, 36);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 232, y, 50, 22, IDC_SIZE);
+    lab("间隔", 288, y + 2, 36);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 0, y, 0, 0, IDC_INTERVAL); // moved below
+    y += 28;
+    lab("间隔", 8, y + 2, 36);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 50, y, 50, 22, IDC_INTERVAL);
+    lab("颜色", 108, y + 2, 36);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 150, y, 80, 22, IDC_COLOR);
+    lab("位宽", 238, y + 2, 36);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 280, y, 48, 22, IDC_STRLEN);
+    y += 28;
+    lab("字体", 8, y + 2, 36);
+    add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 50, y, 250, 300, IDC_FONTFAM);
+    y += 28;
+    add(hwnd, "BUTTON", "启用", BS_AUTOCHECKBOX_, 50, y, 80, 22, IDC_ENABLED);
+    y += 30;
+    add(hwnd, "BUTTON", "应用(写回)", BS_PUSHBUTTON_, 8, y, 100, 28, IDC_APPLY);
+    add(hwnd, "BUTTON", "重新载入", BS_PUSHBUTTON_, 116, y, 90, 28, IDC_RELOAD);
+    y += 34;
+    lab("添加数据项", 8, y + 2, 80);
+    let nc = add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 96, y, 150, 300, IDC_NEWNAME);
+    for n in SENSOR_NAMES {
+        let w = wide(n);
+        SendMessageW(nc, CB_ADDSTRING_, 0, w.as_ptr() as isize);
+    }
+    SendMessageW(nc, CB_SETCURSEL_, 0, 0);
+    add(hwnd, "BUTTON", "添加", BS_PUSHBUTTON_, 250, y, 70, 26, IDC_ADDBTN);
+    y += 34;
+    add(hwnd, "BUTTON", "新建主题…", BS_PUSHBUTTON_, 8, y, 100, 26, IDC_NEWTHEME);
+    add(hwnd, "BUTTON", "设置背景图…", BS_PUSHBUTTON_, 116, y, 110, 26, IDC_SETBG);
+    add(hwnd, "BUTTON", "删除主题…", BS_PUSHBUTTON_, 232, y, 98, 26, IDC_DELTHEME);
+
+    init_state(hwnd, cb);
+    ShowWindow(hwnd, 5);
+    let mut msg: MSG = std::mem::zeroed();
+    while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    HWDN.store(0, Ordering::SeqCst);
+}
+
+fn fake_vals(th: &crate::theme::Theme) -> std::collections::HashMap<String, String> {
+    let mut m = std::collections::HashMap::new();
+    let defs: &[(&str, &str)] = &[
+        ("GpuTemp", "45"),
+        ("GpuLoad", "12"),
+        ("GpuFan", "900"),
+        ("GpuPower", "65"),
+        ("GpuFreq", "2650"),
+        ("GpuRam", "8.0"),
+        ("GpuRamLoad", "10"),
+        ("CpuTemp", "45"),
+        ("CpuLoad", "8"),
+        ("CpuFreq", "4.8"),
+        ("CpuFan", "860"),
+        ("CpuPower", "53"),
+        ("RamLoad", "45"),
+        ("RamValue", "14.2G"),
+        ("HDDLoad", "3"),
+        ("HDDTemp", "34"),
+        ("Volume", "50"),
+        ("VulomeLoad", "50"),
+        ("InternetUp", "0.0"),
+        ("InternetDown", "0.0"),
+        ("Time", "12:34"),
+        ("Date", "2026/1/1"),
+    ];
+    for (k, v) in defs {
+        m.insert(k.to_string(), v.to_string());
+    }
+    // userDefine text from the theme itself
+    for g in &th.group_list {
+        for it in &g.item_list {
+            if it.item_name.starts_with("userDefine") {
+                if let Some(v) = &it.value_str {
+                    m.insert(it.item_name.clone(), v.clone());
+                }
+            }
+        }
+    }
+    m
+}
+
+unsafe fn init_state(hwnd: HWND, cb: HWND) {
+    let cfg_path = CONFIG_PATH.lock().unwrap().clone().unwrap_or_default();
+    let themes_dir = cfg_path.parent().unwrap_or(std::path::Path::new(".")).join("themes");
+    let names: Vec<String> = std::fs::read_to_string(themes_dir.join("index.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_default();
+    let cfg: serde_json::Value = std::fs::read_to_string(&cfg_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or(serde_json::Value::Null);
+    let cur = cfg.get("themeIndex").and_then(|v| v.as_i64()).unwrap_or(0) as usize;
+
+    SendMessageW(cb, CB_RESETCONTENT_, 0, 0);
+    for n in &names {
+        let w = wide(n);
+        SendMessageW(cb, CB_ADDSTRING_, 0, w.as_ptr() as isize);
+    }
+    SendMessageW(cb, CB_SETCURSEL_, cur as usize, 0);
+
+    let fams = crate::gditext::font_families();
+    let fcb = GetDlgItem(hwnd, IDC_FONTFAM as i32);
+    if fcb != 0 {
+        let w0 = wide("默认");
+        SendMessageW(fcb, CB_ADDSTRING_, 0, w0.as_ptr() as isize);
+        for n in &fams {
+            let w = wide(n);
+            SendMessageW(fcb, CB_ADDSTRING_, 0, w.as_ptr() as isize);
+        }
+        SendMessageW(fcb, CB_SETCURSEL_, 0, 0);
+    }
+    let ctx = Ctx {
+        themes_dir,
+        theme_names: names,
+        theme_dir: PathBuf::new(),
+        theme: Default::default(),
+        sels: Vec::new(),
+        labels: Vec::new(),
+        fams,
+        pw: 0,
+        ph: 0,
+        ox: 340,
+        oy: 30,
+        preview: Vec::new(),
+        selected: None,
+        dragging: false,
+        drag_sel: None,
+        drag_dx: 0,
+        drag_dy: 0,
+    };
+    *STATE.lock().unwrap() = Some(ctx);
+    load_theme(hwnd, cur);
+}
+
+unsafe fn load_theme(hwnd: HWND, idx: usize) {
+    {
+        let mut guard = STATE.lock().unwrap();
+        let Some(ctx) = guard.as_mut() else { return };
+        let Some(name) = ctx.theme_names.get(idx).cloned() else { return };
+        let dir = ctx.themes_dir.join(&name);
+        match crate::theme::Theme::load(&dir.join("theme.json")) {
+            Ok(th) => {
+                ctx.theme_dir = dir;
+                ctx.theme = th;
+                rebuild_labels(ctx);
+            }
+            Err(e) => {
+                eprintln!("editor load: {e}");
+                return;
+            }
+        }
+    }
+    // window size for preview
+    let (cw, ch) = {
+        let g = STATE.lock().unwrap();
+        let ctx = g.as_ref().unwrap();
+        if ctx.theme.is_lanscape { (480i32, 320i32) } else { (320i32, 480i32) }
+    };
+    SetWindowPos(hwnd, 0, 0, 0, 340 + cw + 30, 30 + ch + 128, SWP_NOMOVE | SWP_NOZORDER);
+    refresh_list(hwnd, 0);
+    render_preview(hwnd);
+    InvalidateRect(hwnd, std::ptr::null(), 0);
+}
+
+fn rebuild_labels(ctx: &mut Ctx) {
+    ctx.sels.clear();
+    ctx.labels.clear();
+    let th = &ctx.theme;
+    for (gi, g) in th.group_list.iter().enumerate() {
+        for (ii, it) in g.item_list.iter().enumerate() {
+            ctx.sels.push(Sel::GroupItem(gi, ii));
+            ctx.labels.push(format!(
+                "{}/{} {}{}",
+                g.group_name,
+                it.item_name,
+                it.cn_name.clone().unwrap_or_default(),
+                if it.enabled { "" } else { " [off]" }
+            ));
+        }
+    }
+    for (bi, b) in th.bar_list.iter().enumerate() {
+        ctx.sels.push(Sel::Bar(bi));
+        ctx.labels.push(format!(
+            "[条] {} {}{}",
+            b.item.item_name,
+            b.item.cn_name.clone().unwrap_or_default(),
+            if b.item.enabled { "" } else { " [off]" }
+        ));
+    }
+    for (ai, a) in th.arch_list.iter().enumerate() {
+        ctx.sels.push(Sel::Arch(ai));
+        ctx.labels.push(format!(
+            "[弧] {} {}{}",
+            a.item.item_name,
+            a.item.cn_name.clone().unwrap_or_default(),
+            if a.item.enabled { "" } else { " [off]" }
+        ));
+    }
+}
+
+unsafe fn refresh_list(hwnd: HWND, select: i32) {
+    let labels = {
+        let g = STATE.lock().unwrap();
+        g.as_ref().map(|c| c.labels.clone()).unwrap_or_default()
+    };
+    let lb = GetDlgItem(hwnd, IDC_LIST as i32);
+    SendMessageW(lb, LB_RESETCONTENT_, 0, 0);
+    for l in &labels {
+        let w = wide(l);
+        SendMessageW(lb, LB_ADDSTRING_, 0, w.as_ptr() as isize);
+    }
+    if !labels.is_empty() {
+        let s = if select < 0 { 0 } else { (select as usize).min(labels.len() - 1) };
+        SendMessageW(lb, LB_SETCURSEL_, s, 0);
+        if let Some(ctx) = STATE.lock().unwrap().as_mut() {
+            ctx.selected = Some(s);
+        }
+        fill_fields(hwnd, s);
+    }
+}
+
+unsafe fn render_preview(hwnd: HWND) {
+    let (th, dir) = {
+        let g = STATE.lock().unwrap();
+        let Some(ctx) = g.as_ref() else { return };
+        (ctx.theme.clone(), ctx.theme_dir.clone())
+    };
+    let (w, h) = if th.is_lanscape { (480usize, 320usize) } else { (320usize, 480usize) };
+    let vals = fake_vals(&th);
+    let mut tr = match crate::gditext::TextRender::new(w, h) {
+        Ok(t) => t,
+        Err(e) => {
+            elog(&format!("TextRender err {e}"));
+            return;
+        }
+    };
+    let canvas = match crate::render::render_theme(&th, &dir, &mut tr, &vals) {
+        Ok(c) => c,
+        Err(e) => {
+            elog(&format!("render err {e}"));
+            return;
+        }
+    };
+    elog(&format!("render_preview ok {}x{} dir={}", canvas.w, canvas.h, dir.display()));
+    let mut px = Vec::with_capacity(w * h);
+    for p in &canvas.px {
+        let (r, g, b) = crate::render::un565(*p);
+        px.push(0xFF00_0000u32 | ((r as u32) << 16) | ((g as u32) << 8) | b as u32);
+    }
+    if let Some(ctx) = STATE.lock().unwrap().as_mut() {
+        ctx.pw = w as i32;
+        ctx.ph = h as i32;
+        ctx.preview = px;
+    }
+    let _ = hwnd;
+}
+
+unsafe fn draw_preview(hdc: HDC) {
+    let g = STATE.lock().unwrap();
+    let Some(ctx) = g.as_ref() else {
+        elog("draw_preview: no ctx");
+        return;
+    };
+    elog(&format!("draw_preview pw={} ph={} ox={} oy={} len={}", ctx.pw, ctx.ph, ctx.ox, ctx.oy, ctx.preview.len()));
+    if ctx.preview.is_empty() || ctx.pw == 0 {
+        return;
+    }
+    let mut bi: BITMAPINFO = std::mem::zeroed();
+    bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bi.bmiHeader.biWidth = ctx.pw;
+    bi.bmiHeader.biHeight = -ctx.ph;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    StretchDIBits(
+        hdc,
+        ctx.ox,
+        ctx.oy,
+        ctx.pw,
+        ctx.ph,
+        0,
+        0,
+        ctx.pw,
+        ctx.ph,
+        ctx.preview.as_ptr() as *const std::ffi::c_void,
+        &bi,
+        DIB_RGB_COLORS,
+        SRCCOPY,
+    );
+    // highlight the selected item with a green box
+    if let Some(idx) = ctx.selected {
+        if let Some(sel) = ctx.sels.get(idx).copied() {
+            if let Some((bx, by, bw, bh)) = item_box(ctx, sel) {
+                let x1 = ctx.ox + bx;
+                let y1 = ctx.oy + by;
+                let pen = CreatePen(PS_SOLID, 2, 0x0000FF00);
+                let old = SelectObject(hdc, pen);
+                let hollow = GetStockObject(HOLLOW_BRUSH as i32);
+                let oldb = SelectObject(hdc, hollow);
+                let _ = Rectangle(hdc, x1 - 2, y1 - 2, x1 + bw + 2, y1 + bh + 2);
+                SelectObject(hdc, oldb);
+                SelectObject(hdc, old);
+                DeleteObject(pen);
+            }
+        }
+    }
+}
+
+
+static PROMPT_RES: Mutex<Option<String>> = Mutex::new(None);
+
+unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND_ => {
+            let id = (wparam & 0xFFFF) as usize;
+            if id == 502 {
+                let t = ctl_text(hwnd, 501);
+                *PROMPT_RES.lock().unwrap() = Some(t);
+                DestroyWindow(hwnd);
+            } else if id == 503 {
+                DestroyWindow(hwnd);
+            }
+            0
+        }
+        WM_CLOSE_ => {
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_DESTROY_ => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn prompt_name(owner: HWND, default_text: &str) -> Option<String> {
+    *PROMPT_RES.lock().unwrap() = None;
+    let hinst = GetModuleHandleW(std::ptr::null());
+    let cls = wide("UsbMREditorPrompt");
+    let wc = WNDCLASSW {
+        style: 0,
+        lpfnWndProc: Some(prompt_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinst,
+        hIcon: 0,
+        hCursor: LoadCursorW(0, 32512 as *const u16),
+        hbrBackground: 6,
+        lpszMenuName: std::ptr::null(),
+        lpszClassName: cls.as_ptr(),
+    };
+    RegisterClassW(&wc);
+    let title = wide("新建主题");
+    let hwnd = CreateWindowExW(
+        0,
+        cls.as_ptr(),
+        title.as_ptr(),
+        WS_CAPTION_ | WS_SYSMENU_,
+        400,
+        300,
+        340,
+        160,
+        owner,
+        0,
+        hinst,
+        std::ptr::null(),
+    );
+    if hwnd == 0 {
+        return None;
+    }
+    add(hwnd, "STATIC", "主题名称：", 0, 12, 14, 90, 20, 0);
+    let ed = add(hwnd, "EDIT", default_text, ES_AUTOHSCROLL_ | WS_BORDER_ | WS_TABSTOP_, 12, 40, 300, 24, 501);
+    add(hwnd, "BUTTON", "确定", BS_PUSHBUTTON_, 130, 86, 80, 28, 502);
+    add(hwnd, "BUTTON", "取消", BS_PUSHBUTTON_, 220, 86, 80, 28, 503);
+    ShowWindow(hwnd, 5);
+    SetFocus(ed);
+    let mut msg: MSG = std::mem::zeroed();
+    while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    PROMPT_RES.lock().unwrap().clone()
+}
+
+unsafe fn msg_box(hwnd: HWND, text: &str) {
+    let t = wide(text);
+    let c = wide("提示");
+    MessageBoxW(hwnd, t.as_ptr(), c.as_ptr(), 0);
+}
+
+fn set_config_theme_index(idx: usize) {
+    if let Some(p) = CONFIG_PATH.lock().unwrap().clone() {
+        if let Ok(s) = std::fs::read_to_string(&p) {
+            if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(s.trim_start_matches('\u{feff}')) {
+                v["themeIndex"] = serde_json::json!(idx);
+                if let Ok(ns) = serde_json::to_string_pretty(&v) {
+                    let _ = std::fs::write(&p, ns);
+                    crate::settings::request_reload();
+                }
+            }
+        }
+    }
+}
+
+/// Create a brand-new (empty) theme folder + theme.json + index entry and select it.
+unsafe fn new_theme(hwnd: HWND) {
+    let def = {
+        let g = STATE.lock().unwrap();
+        let names: Vec<String> = g.as_ref().map(|c| c.theme_names.clone()).unwrap_or_default();
+        let mut i = 1;
+        loop {
+            let cand = if i == 1 { "新主题".to_string() } else { format!("新主题{}", i) };
+            if !names.contains(&cand) {
+                break cand;
+            }
+            i += 1;
+        }
+    };
+    EnableWindow(hwnd, 0);
+    let picked = prompt_name(hwnd, &def);
+    EnableWindow(hwnd, 1);
+    let Some(name) = picked else { return };
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return;
+    }
+    let (themes_dir, mut names) = {
+        let g = STATE.lock().unwrap();
+        match g.as_ref() {
+            Some(c) => (c.themes_dir.clone(), c.theme_names.clone()),
+            None => return,
+        }
+    };
+    if names.iter().any(|n| n == &name) {
+        msg_box(hwnd, "已存在同名主题，请换个名字");
+        return;
+    }
+    let dir = themes_dir.join(&name);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        msg_box(hwnd, &format!("创建目录失败: {e}"));
+        return;
+    }
+    let mut th = crate::theme::Theme::default();
+    th.name = name.clone();
+    th.is_lanscape = false;
+    th.device_index = 1;
+    th.group_list.push(crate::theme::TGroup {
+        enabled: true,
+        group_name: "group1".to_string(),
+        back_img: None,
+        base_x: 0,
+        base_y: 0,
+        item_list: Vec::new(),
+    });
+    match serde_json::to_string(&th) {
+        Ok(js) => {
+            if let Err(e) = std::fs::write(dir.join("theme.json"), js) {
+                msg_box(hwnd, &format!("写入 theme.json 失败: {e}"));
+                return;
+            }
+        }
+        Err(e) => {
+            msg_box(hwnd, &format!("序列化失败: {e}"));
+            return;
+        }
+    }
+    names.push(name.clone());
+    if let Ok(s) = serde_json::to_string(&names) {
+        let _ = std::fs::write(themes_dir.join("index.json"), s);
+    }
+    if let Some(c) = STATE.lock().unwrap().as_mut() {
+        c.theme_names = names.clone();
+    }
+    let cb = GetDlgItem(hwnd, IDC_THEME as i32);
+    SendMessageW(cb, CB_RESETCONTENT_, 0, 0);
+    for n in &names {
+        let w = wide(n);
+        SendMessageW(cb, CB_ADDSTRING_, 0, w.as_ptr() as isize);
+    }
+    let new_idx = names.len() - 1;
+    SendMessageW(cb, CB_SETCURSEL_, new_idx, 0);
+    load_theme(hwnd, new_idx);
+    set_config_theme_index(new_idx);
+}
+
+/// Pick an image file, resize it to the screen size and set it as the theme background.
+unsafe fn set_background(hwnd: HWND) {
+    let filter: Vec<u16> = "图片 (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0所有文件 (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "选择背景图片\0".encode_utf16().collect();
+    let mut file_buf = [0u16; 1024];
+    let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file_buf.as_mut_ptr();
+    ofn.nMaxFile = 1024;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.Flags = 0x4 | 0x800 | 0x1000 | 0x80000; // HIDEREADONLY | PATHMUSTEXIST | FILEMUSTEXIST | EXPLORER
+    if GetOpenFileNameW(&mut ofn) == 0 {
+        return;
+    }
+    let end = file_buf.iter().position(|&c| c == 0).unwrap_or(0);
+    let path = String::from_utf16_lossy(&file_buf[..end]);
+    let img = match image::open(&path) {
+        Ok(i) => i,
+        Err(e) => {
+            msg_box(hwnd, &format!("无法读取图片: {e}"));
+            return;
+        }
+    };
+    let (w, h, dir) = {
+        let g = STATE.lock().unwrap();
+        match g.as_ref() {
+            Some(c) => (c.pw.max(1) as u32, c.ph.max(1) as u32, c.theme_dir.clone()),
+            None => return,
+        }
+    };
+    let resized = img.resize_to_fill(w, h, image::imageops::FilterType::Lanczos3);
+    let out = dir.join("bg.png");
+    if let Err(e) = resized.save(&out) {
+        msg_box(hwnd, &format!("保存背景失败: {e}"));
+        return;
+    }
+    {
+        let mut g = STATE.lock().unwrap();
+        if let Some(c) = g.as_mut() {
+            c.theme.back_img = Some("bg.png".to_string());
+        }
+    }
+    save_theme();
+    render_preview(hwnd);
+    InvalidateRect(hwnd, std::ptr::null(), 0);
+}
+
+
+/// Delete the currently selected theme: confirm -> remove folder -> drop from index -> switch to another.
+unsafe fn delete_theme(hwnd: HWND) {
+    let cb = GetDlgItem(hwnd, IDC_THEME as i32);
+    let idx = SendMessageW(cb, CB_GETCURSEL_, 0, 0);
+    if idx < 0 {
+        return;
+    }
+    let idx = idx as usize;
+    let (themes_dir, mut names) = {
+        let g = STATE.lock().unwrap();
+        match g.as_ref() {
+            Some(c) => (c.themes_dir.clone(), c.theme_names.clone()),
+            None => return,
+        }
+    };
+    if names.len() <= 1 {
+        msg_box(hwnd, "至少保留一个主题");
+        return;
+    }
+    let Some(name) = names.get(idx).cloned() else { return };
+    let msg = format!("确定删除主题「{}」吗？\n文件夹及其中图片会被永久删除。", name);
+    let t = wide(&msg);
+    let c = wide("删除主题");
+    // MB_YESNO (0x4) | MB_ICONWARNING (0x30)
+    if MessageBoxW(hwnd, t.as_ptr(), c.as_ptr(), 0x4 | 0x30) != 6 {
+        return;
+    }
+    let dir = themes_dir.join(&name);
+    if dir.is_dir() {
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            msg_box(hwnd, &format!("删除失败: {e}"));
+            return;
+        }
+    }
+    names.remove(idx);
+    if let Ok(js) = serde_json::to_string(&names) {
+        let _ = std::fs::write(themes_dir.join("index.json"), js);
+    }
+    if let Some(c) = STATE.lock().unwrap().as_mut() {
+        c.theme_names = names.clone();
+    }
+    SendMessageW(cb, CB_RESETCONTENT_, 0, 0);
+    for n in &names {
+        let w = wide(n);
+        SendMessageW(cb, CB_ADDSTRING_, 0, w.as_ptr() as isize);
+    }
+    let sel = idx.min(names.len() - 1);
+    SendMessageW(cb, CB_SETCURSEL_, sel, 0);
+    load_theme(hwnd, sel);
+    set_config_theme_index(sel);
+}
+
+unsafe fn ctl_text(hwnd: HWND, id: usize) -> String {
+    let h = GetDlgItem(hwnd, id as i32);
+    let mut buf = [0u16; 256];
+    let n = GetWindowTextW(h, buf.as_mut_ptr(), 256);
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+unsafe fn set_text(hwnd: HWND, id: usize, t: &str) {
+    let h = GetDlgItem(hwnd, id as i32);
+    let w = wide(t);
+    SetWindowTextW(h, w.as_ptr());
+}
+
+unsafe fn fill_fields(hwnd: HWND, sel_idx: usize) {
+    let g = STATE.lock().unwrap();
+    let Some(ctx) = g.as_ref() else { return };
+    let Some(sel) = ctx.sels.get(sel_idx).copied() else { return };
+    let (pos_x, pos_y, size, color, interval, str_len, enabled, value, fam_opt) = match sel {
+        Sel::GroupItem(gi, ii) => {
+            let it = &ctx.theme.group_list[gi].item_list[ii];
+            let f = it.font.clone().unwrap_or_default();
+            (it.pos_x, it.pos_y, f.size, f.color, f.interval, it.str_len, it.enabled, it.value_str.clone().unwrap_or_default(), f.family.clone())
+        }
+        Sel::Bar(bi) => {
+            let b = &ctx.theme.bar_list[bi];
+            let f = b.item.font.clone().unwrap_or_default();
+            (b.item.pos_x, b.item.pos_y, f.size, f.color, f.interval, b.item.str_len, b.item.enabled, b.item.value_str.clone().unwrap_or_default(), f.family.clone())
+        }
+        Sel::Arch(ai) => {
+            let a = &ctx.theme.arch_list[ai];
+            let f = a.item.font.clone().unwrap_or_default();
+            (a.item.pos_x, a.item.pos_y, f.size, f.color, f.interval, a.item.str_len, a.item.enabled, a.item.value_str.clone().unwrap_or_default(), f.family.clone())
+        }
+    };
+    let fam_sel: usize = match &fam_opt {
+        Some(n) => ctx.fams.iter().position(|x| x.eq_ignore_ascii_case(n)).map(|i| i + 1).unwrap_or(0),
+        None => 0,
+    };
+    drop(g);
+    set_text(hwnd, IDC_VALUE, &value);
+    set_text(hwnd, IDC_X, &pos_x.to_string());
+    set_text(hwnd, IDC_Y, &pos_y.to_string());
+    set_text(hwnd, IDC_SIZE, &size.to_string());
+    set_text(hwnd, IDC_INTERVAL, &interval.to_string());
+    set_text(hwnd, IDC_COLOR, &format!("{:02X}{:02X}{:02X}", color[0], color[1], color[2]));
+    set_text(hwnd, IDC_STRLEN, &str_len.to_string());
+    let chk = GetDlgItem(hwnd, IDC_ENABLED as i32);
+    SendMessageW(chk, BM_SETCHECK_, if enabled { 1 } else { 0 }, 0);
+    let fcb2 = GetDlgItem(hwnd, IDC_FONTFAM as i32);
+    SendMessageW(fcb2, CB_SETCURSEL_, fam_sel, 0);
+}
+
+unsafe fn save_theme() {
+    let g = STATE.lock().unwrap();
+    let Some(ctx) = g.as_ref() else { return };
+    let path = ctx.theme_dir.join("theme.json");
+    match serde_json::to_string(&ctx.theme) {
+        Ok(s) => {
+            if let Err(e) = std::fs::write(&path, s) {
+                eprintln!("editor save: {e}");
+            } else {
+                crate::settings::request_reload();
+            }
+        }
+        Err(e) => eprintln!("editor serialize: {e}"),
+    }
+}
+
+fn apply_size_preset(f: &mut crate::theme::FontCfg, size: i32, typed_interval: i32) {
+    f.size = size;
+    match size_preset(size) {
+        Some((iv, w, h, ox, oy)) => {
+            f.interval = iv;
+            f.w = w;
+            f.h = h;
+            f.offset_x = ox;
+            f.offset_y = oy;
+        }
+        None => {
+            f.interval = typed_interval;
+        }
+    }
+}
+
+unsafe fn apply_fields(hwnd: HWND) {
+    let lb = GetDlgItem(hwnd, IDC_LIST as i32);
+    let idx = SendMessageW(lb, LB_GETCURSEL_, 0, 0);
+    if idx < 0 {
+        return;
+    }
+    let sel_idx = idx as usize;
+    let value = ctl_text(hwnd, IDC_VALUE);
+    let x: i32 = ctl_text(hwnd, IDC_X).trim().parse().unwrap_or(0);
+    let y: i32 = ctl_text(hwnd, IDC_Y).trim().parse().unwrap_or(0);
+    let size: i32 = ctl_text(hwnd, IDC_SIZE).trim().parse().unwrap_or(24);
+    let interval: i32 = ctl_text(hwnd, IDC_INTERVAL).trim().parse().unwrap_or(14);
+    let str_len: i32 = ctl_text(hwnd, IDC_STRLEN).trim().parse().unwrap_or(0);
+    let fam_sel = SendMessageW(GetDlgItem(hwnd, IDC_FONTFAM as i32), CB_GETCURSEL_, 0, 0);
+    let col_s = ctl_text(hwnd, IDC_COLOR);
+    let col_s = col_s.trim();
+    let mut color = [255u8, 255, 255, 255];
+    if col_s.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&col_s[0..2], 16),
+            u8::from_str_radix(&col_s[2..4], 16),
+            u8::from_str_radix(&col_s[4..6], 16),
+        ) {
+            color = [r, g, b, 255];
+        }
+    }
+    let chk = GetDlgItem(hwnd, IDC_ENABLED as i32);
+    let enabled = SendMessageW(chk, BM_GETCHECK_, 0, 0) != 0;
+
+    {
+        let mut g = STATE.lock().unwrap();
+        let Some(ctx) = g.as_mut() else { return };
+        let Some(sel) = ctx.sels.get(sel_idx).copied() else { return };
+        let fam_name: Option<String> = if fam_sel > 0 { ctx.fams.get((fam_sel - 1) as usize).cloned() } else { None };
+        match sel {
+            Sel::GroupItem(gi, ii) => {
+                let it = &mut ctx.theme.group_list[gi].item_list[ii];
+                it.pos_x = x;
+                it.pos_y = y;
+                it.enabled = enabled;
+                it.str_len = str_len;
+                it.value_str = if value.is_empty() { None } else { Some(value) };
+                if let Some(f) = &mut it.font {
+                    f.size = size;
+                    f.color = color;
+                    apply_size_preset(f, size, interval);
+                    f.family = fam_name.clone();
+                }
+            }
+            Sel::Bar(bi) => {
+                let b = &mut ctx.theme.bar_list[bi];
+                b.item.pos_x = x;
+                b.item.pos_y = y;
+                b.item.enabled = enabled;
+                b.item.str_len = str_len;
+                if let Some(f) = &mut b.item.font {
+                    f.size = size;
+                    f.color = color;
+                    apply_size_preset(f, size, interval);
+                    f.family = fam_name.clone();
+                }
+            }
+            Sel::Arch(ai) => {
+                let a = &mut ctx.theme.arch_list[ai];
+                a.item.pos_x = x;
+                a.item.pos_y = y;
+                a.item.enabled = enabled;
+                a.item.str_len = str_len;
+                if let Some(f) = &mut a.item.font {
+                    f.size = size;
+                    f.color = color;
+                    apply_size_preset(f, size, interval);
+                    f.family = fam_name.clone();
+                }
+            }
+        }
+    }
+    save_theme();
+    fill_fields(hwnd, sel_idx);
+    render_preview(hwnd);
+    InvalidateRect(hwnd, std::ptr::null(), 0);
+}
+
+unsafe fn add_item(hwnd: HWND) {
+    let nc = GetDlgItem(hwnd, IDC_NEWNAME as i32);
+    let ni = SendMessageW(nc, CB_GETCURSEL_, 0, 0);
+    if ni < 0 {
+        return;
+    }
+    let name = SENSOR_NAMES.get(ni as usize).copied().unwrap_or("GpuPower").to_string();
+    let lb = GetDlgItem(hwnd, IDC_LIST as i32);
+    let cur = SendMessageW(lb, LB_GETCURSEL_, 0, 0);
+    let mut new_sel_idx = 0usize;
+    {
+        let mut g = STATE.lock().unwrap();
+        let Some(ctx) = g.as_mut() else { return };
+        // group: the group of the currently selected item if it is a GroupItem, else first enabled group
+        let mut gi = ctx.theme.group_list.iter().position(|g| g.enabled).unwrap_or(0);
+        if cur >= 0 {
+            if let Some(Sel::GroupItem(g2, _)) = ctx.sels.get(cur as usize) {
+                gi = *g2;
+            }
+        }
+        if ctx.theme.group_list.is_empty() {
+            return;
+        }
+        let font = crate::theme::FontCfg {
+            name: "24".to_string(),
+            size: 24,
+            color: [255, 255, 255, 255],
+            offset_x: 7,
+            offset_y: 11,
+            interval: 14,
+            w: 14,
+            h: 18,
+            family: None,
+        };
+        let item = crate::theme::ItemProps {
+            enabled: true,
+            value_str: if name.starts_with("userDefine") { Some(String::new()) } else { None },
+            is_long_str: name.starts_with("userDefine"),
+            item_name: name.clone(),
+            str_len: default_strlen(&name),
+            cn_name: None,
+            pos_x: 100,
+            pos_y: 100,
+            flash_data_offset: 0,
+            interval_all: 0,
+            font: Some(font),
+        };
+        ctx.theme.group_list[gi].item_list.push(item);
+        rebuild_labels(ctx);
+        let _ = &mut new_sel_idx;
+        new_sel_idx = ctx
+            .sels
+            .iter()
+            .position(|s| matches!(s, Sel::GroupItem(g3, i3) if *g3 == gi && *i3 == ctx.theme.group_list[gi].item_list.len() - 1))
+            .unwrap_or(0);
+    }
+    refresh_list(hwnd, new_sel_idx as i32);
+    save_theme();
+    render_preview(hwnd);
+    InvalidateRect(hwnd, std::ptr::null(), 0);
+}
+
+/// Bounding box of an item in canvas coordinates.
+fn item_box(ctx: &Ctx, sel: Sel) -> Option<(i32, i32, i32, i32)> {
+    match sel {
+        Sel::GroupItem(gi, ii) => {
+            let it = ctx.theme.group_list.get(gi)?.item_list.get(ii)?;
+            let f = it.font.clone().unwrap_or_default();
+            let n = if it.str_len > 0 {
+                it.str_len
+            } else if let Some(v) = &it.value_str {
+                v.chars().count() as i32
+            } else {
+                3
+            };
+            let w = (n.max(1)) * f.interval.max(4);
+            let h = f.size + 4;
+            Some((it.pos_x, it.pos_y, w.max(8), h.max(8)))
+        }
+        Sel::Bar(bi) => {
+            let b = ctx.theme.bar_list.get(bi)?;
+            Some((b.item.pos_x, b.item.pos_y, b.length.max(8), b.height.max(4)))
+        }
+        Sel::Arch(ai) => {
+            let a = ctx.theme.arch_list.get(ai)?;
+            Some((a.item.pos_x, a.item.pos_y, a.arch_r.max(8), a.arch_r.max(8)))
+        }
+    }
+}
+
+fn hit_test(ctx: &Ctx, cx: i32, cy: i32) -> Option<usize> {
+    let mut best: Option<(i32, usize)> = None;
+    for (i, sel) in ctx.sels.iter().enumerate() {
+        if let Some((x, y, w, h)) = item_box(ctx, *sel) {
+            if cx >= x && cx < x + w && cy >= y && cy < y + h {
+                let area = w * h;
+                if best.map_or(true, |(a, _)| area < a) {
+                    best = Some((area, i));
+                }
+            }
+        }
+    }
+    best.map(|(_, i)| i)
+}
+
+unsafe fn start_drag(hwnd: HWND, mx: i32, my: i32) {
+    let mut g = STATE.lock().unwrap();
+    let Some(ctx) = g.as_mut() else { return };
+    let cx = mx - ctx.ox;
+    let cy = my - ctx.oy;
+    if cx < 0 || cy < 0 || cx >= ctx.pw || cy >= ctx.ph {
+        return;
+    }
+    let Some(idx) = hit_test(ctx, cx, cy) else { return };
+    if let Some(sel) = ctx.sels.get(idx).copied() {
+        let (px, py) = match sel {
+            Sel::GroupItem(gi, ii) => {
+                let it = &ctx.theme.group_list[gi].item_list[ii];
+                (it.pos_x, it.pos_y)
+            }
+            Sel::Bar(bi) => (ctx.theme.bar_list[bi].item.pos_x, ctx.theme.bar_list[bi].item.pos_y),
+            Sel::Arch(ai) => (ctx.theme.arch_list[ai].item.pos_x, ctx.theme.arch_list[ai].item.pos_y),
+        };
+        ctx.dragging = true;
+        ctx.drag_sel = Some(idx);
+        ctx.drag_dx = cx - px;
+        ctx.drag_dy = cy - py;
+    }
+    drop(g);
+    let Some(idx) = STATE.lock().unwrap().as_ref().and_then(|c| c.drag_sel) else { return };
+    let lb = GetDlgItem(hwnd, IDC_LIST as i32);
+    SendMessageW(lb, LB_SETCURSEL_, idx, 0);
+    fill_fields(hwnd, idx);
+    SetCapture(hwnd);
+}
+
+unsafe fn continue_drag(hwnd: HWND, mx: i32, my: i32) {
+    let mut nx = 0i32;
+    let mut ny = 0i32;
+    let mut moved = false;
+    {
+        let mut g = STATE.lock().unwrap();
+        if let Some(ctx) = g.as_mut() {
+            if ctx.dragging {
+                if let Some(idx) = ctx.drag_sel {
+                    let cx = mx - ctx.ox;
+                    let cy = my - ctx.oy;
+                    nx = cx - ctx.drag_dx;
+                    ny = cy - ctx.drag_dy;
+                    match ctx.sels.get(idx).copied() {
+                        Some(Sel::GroupItem(gi, ii)) => {
+                            if let Some(it) = ctx.theme.group_list.get_mut(gi).and_then(|g| g.item_list.get_mut(ii)) {
+                                it.pos_x = nx;
+                                it.pos_y = ny;
+                            }
+                        }
+                        Some(Sel::Bar(bi)) => {
+                            if let Some(b) = ctx.theme.bar_list.get_mut(bi) {
+                                b.item.pos_x = nx;
+                                b.item.pos_y = ny;
+                            }
+                        }
+                        Some(Sel::Arch(ai)) => {
+                            if let Some(a) = ctx.theme.arch_list.get_mut(ai) {
+                                a.item.pos_x = nx;
+                                a.item.pos_y = ny;
+                            }
+                        }
+                        None => {}
+                    }
+                    moved = true;
+                }
+            }
+        }
+    }
+    if !moved {
+        return;
+    }
+    set_text(hwnd, IDC_X, &nx.to_string());
+    set_text(hwnd, IDC_Y, &ny.to_string());
+    render_preview(hwnd);
+    InvalidateRect(hwnd, std::ptr::null(), 0);
+}
+
+unsafe fn end_drag(hwnd: HWND) {
+    let was = {
+        let mut g = STATE.lock().unwrap();
+        match g.as_mut() {
+            Some(c) if c.dragging => {
+                c.dragging = false;
+                true
+            }
+            _ => false,
+        }
+    };
+    ReleaseCapture();
+    if was {
+        save_theme();
+    }
+    let _ = hwnd;
+}
+
+unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND_ => {
+            let id = (wparam & 0xFFFF) as usize;
+            let code = ((wparam >> 16) & 0xFFFF) as u32;
+            match id {
+                IDC_THEME => {
+                    if code == 1 {
+                        let cb = GetDlgItem(hwnd, IDC_THEME as i32);
+                        let idx = SendMessageW(cb, CB_GETCURSEL_, 0, 0);
+                        if idx >= 0 {
+                            load_theme(hwnd, idx as usize);
+                            set_config_theme_index(idx as usize);
+                        }
+                    }
+                }
+                IDC_LIST => {
+                    if code == 1 {
+                        let lb = GetDlgItem(hwnd, IDC_LIST as i32);
+                        let idx = SendMessageW(lb, LB_GETCURSEL_, 0, 0);
+                        if idx >= 0 {
+                            if let Some(ctx) = STATE.lock().unwrap().as_mut() {
+                                ctx.selected = Some(idx as usize);
+                            }
+                            fill_fields(hwnd, idx as usize);
+                            InvalidateRect(hwnd, std::ptr::null(), 0);
+                        }
+                    }
+                }
+                IDC_APPLY => {
+                    apply_fields(hwnd);
+                }
+                IDC_RELOAD => {
+                    let cb = GetDlgItem(hwnd, IDC_THEME as i32);
+                    let idx = SendMessageW(cb, CB_GETCURSEL_, 0, 0).max(0) as usize;
+                    load_theme(hwnd, idx);
+                }
+                IDC_ADDBTN => {
+                    add_item(hwnd);
+                }
+                IDC_NEWTHEME => {
+                    new_theme(hwnd);
+                }
+                IDC_SETBG => {
+                    set_background(hwnd);
+                }
+                IDC_DELTHEME => {
+                    delete_theme(hwnd);
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_PAINT_ => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            draw_preview(hdc);
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_LBUTTONDOWN_ => {
+            let mx = (lparam & 0xFFFF) as i16 as i32;
+            let my = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            start_drag(hwnd, mx, my);
+            0
+        }
+        WM_MOUSEMOVE_ => {
+            let mx = (lparam & 0xFFFF) as i16 as i32;
+            let my = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            continue_drag(hwnd, mx, my);
+            0
+        }
+        WM_LBUTTONUP_ => {
+            end_drag(hwnd);
+            0
+        }
+        WM_CLOSE_ => {
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_DESTROY_ => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
