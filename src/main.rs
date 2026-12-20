@@ -163,7 +163,7 @@ fn main() {
             println!("volume {:.0}%  hdd_load {:.0}%", s.volume_pct, s.hdd_load);
             println!("net [{}] down {:.2} MB/s  up {:.2} MB/s", s.net_if, s.net_down_bps / 1048576.0, s.net_up_bps / 1048576.0);
         }
-        Some("run") => {
+        Some("run") | None => {
             let exe_dir = std::env::current_exe()
                 .ok()
                 .and_then(|p| p.parent().map(|d| d.to_path_buf()))
@@ -193,7 +193,29 @@ fn main() {
     }
 }
 
+
+fn already_running() -> bool {
+    unsafe {
+        let name: Vec<u16> = "Local\\UsbMonitorRS\0".encode_utf16().collect();
+        let h = windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        let err = windows_sys::Win32::Foundation::GetLastError();
+        if h == 0 {
+            return err == windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+        }
+        // handle intentionally leaked: keeps the mutex alive for the process lifetime
+        err == windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS
+    }
+}
+
 fn run(cfg: &str, themes: &str, port: &str) -> Result<(), String> {
+    if already_running() {
+        let t: Vec<u16> = "usbmonitor 已在运行（见托盘图标）\0".encode_utf16().collect();
+        let c: Vec<u16> = "usbmonitor\0".encode_utf16().collect();
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(0, t.as_ptr(), c.as_ptr(), 0);
+        }
+        return Ok(());
+    }
     let mut a = app::App::start(Path::new(cfg), Path::new(themes), Some(port))?;
     a.init_screen()?;
     weather::spawn();
