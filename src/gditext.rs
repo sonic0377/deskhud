@@ -228,7 +228,7 @@ impl TextRender {
 
     /// Draw a whole string once at top-left (posX, posY) with default Near/Near alignment —
     /// the original's `A_10: true` branch used for `isLongStr` items (userDefine text).
-    pub fn draw_text_block(&mut self, text: &str, f: &crate::theme::FontCfg, x: i32, y: i32, family: Option<&str>) {
+    pub fn draw_text_block(&mut self, text: &str, f: &crate::theme::FontCfg, x: i32, y: i32, family: Option<&str>, max_w: Option<f32>) {
         let mut fidx = match family {
             Some(n) => self.family_index(n),
             None => 0,
@@ -243,7 +243,7 @@ impl TextRender {
             | (f.color[2] as u32);
         let w: Vec<u16> = text.encode_utf16().collect();
         // auto-shrink: fit text into (screen width - x - 2)
-        let avail = (self.w - x - 2).max(16) as f32;
+        let avail = max_w.unwrap_or((self.w - x - 2).max(16) as f32).max(16.0);
         let mut sz = f.size.max(6);
         let mut font = unsafe { self.font(family, sz) };
         unsafe {

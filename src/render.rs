@@ -187,6 +187,40 @@ fn b64(s: &str) -> Vec<u8> {
 }
 
 /// Compose a whole theme into a 480x320 / 320x480 RGB565 canvas.
+
+/// Nearest blocking element to the right of a long-text item (other text items, bars, arches)
+/// whose vertical band overlaps. Used as the auto-shrink width limit.
+fn right_limit(th: &Theme, me_g: usize, me_i: usize, x: i32, y: i32, h: i32) -> i32 {
+    let mut lim = i32::MAX;
+    let y2 = y + h;
+    let overlaps = |oy: i32, oh: i32| -> bool { oy < y2 && oy + oh.max(8) > y };
+    for (gi, g) in th.group_list.iter().enumerate() {
+        if !g.enabled {
+            continue;
+        }
+        for (ii, it) in g.item_list.iter().enumerate() {
+            if !it.enabled || (gi == me_g && ii == me_i) {
+                continue;
+            }
+            let fs = it.font.as_ref().map(|f| f.size).unwrap_or(18);
+            if it.pos_x > x && overlaps(it.pos_y, fs) {
+                lim = lim.min(it.pos_x);
+            }
+        }
+    }
+    for b in &th.bar_list {
+        if b.item.enabled && b.item.pos_x > x && overlaps(b.item.pos_y, b.height) {
+            lim = lim.min(b.item.pos_x);
+        }
+    }
+    for a in &th.arch_list {
+        if a.item.enabled && a.item.pos_x > x && overlaps(a.item.pos_y, a.arch_r) {
+            lim = lim.min(a.item.pos_x);
+        }
+    }
+    lim
+}
+
 pub fn render_theme(
     th: &Theme,
     dir: &Path,
@@ -215,7 +249,7 @@ pub fn render_theme(
         c = n;
     }
 
-    for g in &th.group_list {
+    for (gi, g) in th.group_list.iter().enumerate() {
         if !g.enabled {
             continue;
         }
@@ -226,7 +260,7 @@ pub fn render_theme(
                 }
             }
         }
-        for it in &g.item_list {
+        for (ii, it) in g.item_list.iter().enumerate() {
             if !it.enabled {
                 continue;
             }
@@ -246,7 +280,12 @@ pub fn render_theme(
             if let Some(f) = &it.font {
                 let fam = f.family.as_deref();
                 if it.is_long_str {
-                    tr.draw_text_block(txt, f, it.pos_x, it.pos_y, fam);
+                    let lim = right_limit(th, gi, ii, it.pos_x, it.pos_y, f.size);
+                    let max_w = match lim {
+                        l if l == i32::MAX => None,
+                        l => Some((l - it.pos_x - 2).max(16) as f32),
+                    };
+                    tr.draw_text_block(txt, f, it.pos_x, it.pos_y, fam, max_w);
                 } else {
                     tr.draw_text(&padded, f, it.pos_x, it.pos_y, fam);
                 }
