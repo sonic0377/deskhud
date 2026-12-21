@@ -4,3 +4,6 @@
 *.log
 *.txt
 msvcr120d.dll
+
+/tools/themedump/themedump.exe
+/tools/themedump/usb_hid.dll

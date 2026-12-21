@@ -45,6 +45,18 @@ themes/              主题（由原版 .data 转换，未随仓库分发）
 - 主题文件格式与原版 `UsbMonitor.exe`（.NET WinForms）的 `.data` 兼容（经 JSON 转换），协议（6 字节帧头：4 个 10-bit 字段 + 命令字节）由逆向得到
 - 本项目仅供个人使用；原版程序及 HWiNFO SDK 的版权归各自所有者
 
+## 导入原版主题
+
+deskhud 的渲染模型与原版 UsbMonitor 主题（分组/文本项/进度条/弧形条/背景图/OSD 图）一致，
+但原版 `config\*.data`（.NET BinaryFormatter）不能直接读，需要先用 `tools/themedump` 转成 `theme.json`：
+
+```
+tools\themedump\build.cmd
+tools\themedump\themedump.exe <原版主题.data> <themes 目录>
+```
+
+详见 [tools/themedump/README.md](tools/themedump/README.md)。
+
 ## 许可
 
 MIT License，见 [LICENSE](LICENSE)。
