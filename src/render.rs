@@ -91,6 +91,108 @@ pub fn un565(c: u16) -> (u8, u8, u8) {
     (((r as u16 * 255) / 31) as u8, ((g as u16 * 255) / 63) as u8, ((b as u16 * 255) / 31) as u8)
 }
 
+
+fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let (r, g, b) = (r / 255.0, g / 255.0, b / 255.0);
+    let mx = r.max(g).max(b);
+    let mn = r.min(g).min(b);
+    let d = mx - mn;
+    let h = if d == 0.0 {
+        0.0
+    } else if mx == r {
+        ((g - b) / d).rem_euclid(6.0) / 6.0
+    } else if mx == g {
+        ((b - r) / d + 2.0) / 6.0
+    } else {
+        ((r - g) / d + 4.0) / 6.0
+    };
+    let s = if mx == 0.0 { 0.0 } else { d / mx };
+    (h, s, mx)
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
+    let h6 = (h.rem_euclid(1.0)) * 6.0;
+    let i = h6.floor() as i32;
+    let f = h6 - i as f32;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+    let (r, g, b) = match i % 6 {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    ((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+}
+
+/// Draw a bar whose colours are derived from the pixels currently under it:
+/// unfilled = transparent (background shows through) with a 1px frame, filled = accent.
+fn draw_bar_auto(c: &mut Canvas, b: &crate::theme::TBar, cur_len: usize) {
+    let (len, h) = (b.length.max(0) as usize, b.height.max(0) as usize);
+    if len == 0 || h == 0 {
+        return;
+    }
+    let (x0, y0) = (b.item.pos_x, b.item.pos_y);
+    let (mut sr, mut sg, mut sb, mut n) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for yy in 0..h {
+        for xx in 0..len {
+            let tx = x0 + xx as i32;
+            let ty = y0 + yy as i32;
+            if tx >= 0 && ty >= 0 && (tx as usize) < c.w && (ty as usize) < c.h {
+                let (r, g, bl) = un565(c.px[ty as usize * c.w + tx as usize]);
+                sr += r as f32;
+                sg += g as f32;
+                sb += bl as f32;
+                n += 1.0;
+            }
+        }
+    }
+    let (r, g, bl) = if n > 0.0 { (sr / n, sg / n, sb / n) } else { (0.0, 0.0, 0.0) };
+    let (mut hue, mut sat, mut val) = rgb_to_hsv(r, g, bl);
+    if sat < 0.08 {
+        hue = 0.47; // neutral background -> teal accent
+        sat = 0.85;
+    } else {
+        sat = (sat + 0.25).min(1.0);
+    }
+    val = val.max(0.80);
+    let (fr, fg, fb) = hsv_to_rgb(hue, sat, val);
+    let (br, bgc, bb) = hsv_to_rgb(hue, (sat * 0.9).min(1.0), (val * 0.55).max(0.28));
+    let fill = rgb565(fr, fg, fb);
+    let border = rgb565(br, bgc, bb);
+    for i in 0..cur_len.min(len) {
+        for j in 0..h {
+            let tx = x0 + i as i32;
+            let ty = y0 + j as i32;
+            if tx >= 0 && ty >= 0 && (tx as usize) < c.w && (ty as usize) < c.h {
+                c.px[ty as usize * c.w + tx as usize] = fill;
+            }
+        }
+    }
+    // 1px frame around the whole track
+    for i in 0..len {
+        for j in [0i32, h as i32 - 1] {
+            let tx = x0 + i as i32;
+            let ty = y0 + j;
+            if tx >= 0 && ty >= 0 && (tx as usize) < c.w && (ty as usize) < c.h {
+                c.px[ty as usize * c.w + tx as usize] = border;
+            }
+        }
+    }
+    for j in 0..h {
+        for i in [0i32, len as i32 - 1] {
+            let tx = x0 + i;
+            let ty = y0 + j as i32;
+            if tx >= 0 && ty >= 0 && (tx as usize) < c.w && (ty as usize) < c.h {
+                c.px[ty as usize * c.w + tx as usize] = border;
+            }
+        }
+    }
+}
+
 /// Draw a StatuBar (barList item).
 fn draw_bar(c: &mut Canvas, b: &crate::theme::TBar, value: &str, tr: &mut TextRender, dynamic_cur: Option<i32>) {
     if !b.item.enabled {
@@ -109,6 +211,16 @@ fn draw_bar(c: &mut Canvas, b: &crate::theme::TBar, value: &str, tr: &mut TextRe
         .as_ref()
         .map(|v| v.iter().map(|s| s.as_deref().map(b64).unwrap_or_default()).collect())
         .unwrap_or_default();
+    if b.auto_color {
+        draw_bar_auto(c, b, cur_len);
+        if let Some(f) = &b.item.font {
+            let t = value.trim_end();
+            if !t.is_empty() {
+                tr.draw_text(t, f, b.item.pos_x, b.item.pos_y, f.family.as_deref());
+            }
+        }
+        return;
+    }
     for i in 0..len {
         let col: Option<&[u8]> = if i < cur_len {
             front_col.map(|v| v.as_slice())

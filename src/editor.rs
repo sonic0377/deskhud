@@ -92,6 +92,7 @@ const IDC_DELTHEME: usize = 342;
 const IDC_IMPORT: usize = 343;
 const IDC_BARLEN: usize = 344;
 const IDC_BARHEIGHT: usize = 345;
+const IDC_BARAUTO: usize = 346;
 
 const WM_COMMAND_: u32 = 0x0111;
 const WM_PAINT_: u32 = 0x000F;
@@ -260,6 +261,7 @@ unsafe fn run_window() {
     add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 50, y, 60, 22, IDC_BARLEN);
     lab("高度", 122, y + 2, 36);
     add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 164, y, 60, 22, IDC_BARHEIGHT);
+    add(hwnd, "BUTTON", "自适应色", BS_AUTOCHECKBOX_, 236, y + 2, 86, 22, IDC_BARAUTO);
     y += 28;
     add(hwnd, "BUTTON", "启用", BS_AUTOCHECKBOX_, 50, y, 80, 22, IDC_ENABLED);
     y += 30;
@@ -1048,6 +1050,10 @@ unsafe fn fill_fields(hwnd: HWND, sel_idx: usize) {
         Sel::Bar(bi) => Some((ctx.theme.bar_list[bi].length, ctx.theme.bar_list[bi].height)),
         _ => None,
     };
+    let bar_auto = match sel {
+        Sel::Bar(bi) => ctx.theme.bar_list[bi].auto_color,
+        _ => false,
+    };
     drop(g);
     match bar_dims {
         Some((bl, bh)) => {
@@ -1068,6 +1074,8 @@ unsafe fn fill_fields(hwnd: HWND, sel_idx: usize) {
     set_text(hwnd, IDC_STRLEN, &str_len.to_string());
     let chk = GetDlgItem(hwnd, IDC_ENABLED as i32);
     SendMessageW(chk, BM_SETCHECK_, if enabled { 1 } else { 0 }, 0);
+    let chk_auto = GetDlgItem(hwnd, IDC_BARAUTO as i32);
+    SendMessageW(chk_auto, BM_SETCHECK_, if bar_auto { 1 } else { 0 }, 0);
     let fcb2 = GetDlgItem(hwnd, IDC_FONTFAM as i32);
     SendMessageW(fcb2, CB_SETCURSEL_, fam_sel, 0);
 }
@@ -1134,6 +1142,7 @@ unsafe fn apply_fields(hwnd: HWND) {
     }
     let chk = GetDlgItem(hwnd, IDC_ENABLED as i32);
     let enabled = SendMessageW(chk, BM_GETCHECK_, 0, 0) != 0;
+    let auto_col = SendMessageW(GetDlgItem(hwnd, IDC_BARAUTO as i32), BM_GETCHECK_, 0, 0) != 0;
 
     {
         let mut g = STATE.lock().unwrap();
@@ -1170,6 +1179,7 @@ unsafe fn apply_fields(hwnd: HWND) {
                 if bhgt > 0 {
                     b.height = bhgt;
                 }
+                b.auto_color = auto_col;
                 if let Some(f) = &mut b.item.font {
                     f.size = size;
                     f.color = color;

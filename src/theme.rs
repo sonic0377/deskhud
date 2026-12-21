@@ -61,6 +61,10 @@ pub struct TBar {
     pub front_color: [u8; 4],
     #[serde(flatten)]
     pub item: ItemProps,
+    /// When true the bar ignores the stored textures and derives an accent colour
+    /// from the current background (solid fill + 1px frame), so it looks good on any theme.
+    #[serde(default)]
+    pub auto_color: bool,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
