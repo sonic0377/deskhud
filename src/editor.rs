@@ -387,23 +387,104 @@ unsafe fn init_state(hwnd: HWND, cb: HWND) {
     load_theme(hwnd, cur);
 }
 
+
+/// Keep every element inside the visible canvas (bars/arches account for their own size).
+fn clamp_theme(th: &mut crate::theme::Theme) -> bool {
+    let (cw, ch) = if th.is_lanscape { (480i32, 320i32) } else { (320i32, 480i32) };
+    let mut changed = false;
+    for g in &mut th.group_list {
+        for it in &mut g.item_list {
+            let nx = it.pos_x.clamp(0, cw - 1);
+            let ny = it.pos_y.clamp(0, ch - 1);
+            if nx != it.pos_x || ny != it.pos_y {
+                it.pos_x = nx;
+                it.pos_y = ny;
+                changed = true;
+            }
+        }
+    }
+    for b in &mut th.bar_list {
+        let maxx = (cw - b.length.max(1)).max(0);
+        let maxy = (ch - b.height.max(1)).max(0);
+        let nx = b.item.pos_x.clamp(0, maxx);
+        let ny = b.item.pos_y.clamp(0, maxy);
+        if nx != b.item.pos_x || ny != b.item.pos_y {
+            b.item.pos_x = nx;
+            b.item.pos_y = ny;
+            changed = true;
+        }
+    }
+    for a in &mut th.arch_list {
+        let maxx = (cw - a.arch_r.max(1)).max(0);
+        let maxy = (ch - a.arch_r.max(1)).max(0);
+        let nx = a.item.pos_x.clamp(0, maxx);
+        let ny = a.item.pos_y.clamp(0, maxy);
+        if nx != a.item.pos_x || ny != a.item.pos_y {
+            a.item.pos_x = nx;
+            a.item.pos_y = ny;
+            changed = true;
+        }
+    }
+    changed
+}
+
 unsafe fn load_theme(hwnd: HWND, idx: usize) {
+    let mut need_save = false;
     {
         let mut guard = STATE.lock().unwrap();
         let Some(ctx) = guard.as_mut() else { return };
         let Some(name) = ctx.theme_names.get(idx).cloned() else { return };
         let dir = ctx.themes_dir.join(&name);
         match crate::theme::Theme::load(&dir.join("theme.json")) {
-            Ok(th) => {
+            Ok(mut th) => {
+                let (cw, ch) = if th.is_lanscape { (480i32, 320i32) } else { (320i32, 480i32) };
+                let mut clamped = false;
+                for g in &mut th.group_list {
+                    for it in &mut g.item_list {
+                        if it.pos_x > cw - 1 {
+                            it.pos_x = cw - 1;
+                            clamped = true;
+                        }
+                        if it.pos_y > ch - 1 {
+                            it.pos_y = ch - 1;
+                            clamped = true;
+                        }
+                    }
+                }
+                for b in &mut th.bar_list {
+                    if b.item.pos_x > cw - 1 {
+                        b.item.pos_x = cw - 1;
+                        clamped = true;
+                    }
+                    if b.item.pos_y > ch - 1 {
+                        b.item.pos_y = ch - 1;
+                        clamped = true;
+                    }
+                }
+                for a in &mut th.arch_list {
+                    if a.item.pos_x > cw - 1 {
+                        a.item.pos_x = cw - 1;
+                        clamped = true;
+                    }
+                    if a.item.pos_y > ch - 1 {
+                        a.item.pos_y = ch - 1;
+                        clamped = true;
+                    }
+                }
+                clamped |= clamp_theme(&mut th);
                 ctx.theme_dir = dir;
                 ctx.theme = th;
                 rebuild_labels(ctx);
+                need_save = clamped;
             }
             Err(e) => {
                 eprintln!("editor load: {e}");
                 return;
             }
         }
+    }
+    if need_save {
+        save_theme();
     }
     // window size for preview
     let (cw, ch) = {
@@ -1058,6 +1139,9 @@ unsafe fn apply_fields(hwnd: HWND) {
         let mut g = STATE.lock().unwrap();
         let Some(ctx) = g.as_mut() else { return };
         let Some(sel) = ctx.sels.get(sel_idx).copied() else { return };
+        let (cw, ch) = if ctx.theme.is_lanscape { (480i32, 320i32) } else { (320i32, 480i32) };
+        let x = x.clamp(0, cw - 1);
+        let y = y.clamp(0, ch - 1);
         let fam_name: Option<String> = if fam_sel > 0 { ctx.fams.get((fam_sel - 1) as usize).cloned() } else { None };
         match sel {
             Sel::GroupItem(gi, ii) => {
@@ -1107,6 +1191,9 @@ unsafe fn apply_fields(hwnd: HWND) {
                 }
             }
         }
+    }
+    if let Some(c) = STATE.lock().unwrap().as_mut() {
+        clamp_theme(&mut c.theme);
     }
     save_theme();
     fill_fields(hwnd, sel_idx);
@@ -1263,6 +1350,25 @@ unsafe fn continue_drag(hwnd: HWND, mx: i32, my: i32) {
                     let cy = my - ctx.oy;
                     nx = cx - ctx.drag_dx;
                     ny = cy - ctx.drag_dy;
+                    let (cw, ch) = (ctx.pw, ctx.ph);
+                    if cw > 0 && ch > 0 {
+                        let (mut maxx, mut maxy) = (cw - 1, ch - 1);
+                        match ctx.sels.get(idx).copied() {
+                            Some(Sel::Bar(bi)) => {
+                                let b = &ctx.theme.bar_list[bi];
+                                maxx = (cw - b.length.max(1)).max(0);
+                                maxy = (ch - b.height.max(1)).max(0);
+                            }
+                            Some(Sel::Arch(ai)) => {
+                                let a = &ctx.theme.arch_list[ai];
+                                maxx = (cw - a.arch_r.max(1)).max(0);
+                                maxy = (ch - a.arch_r.max(1)).max(0);
+                            }
+                            _ => {}
+                        }
+                        nx = nx.clamp(0, maxx);
+                        ny = ny.clamp(0, maxy);
+                    }
                     match ctx.sels.get(idx).copied() {
                         Some(Sel::GroupItem(gi, ii)) => {
                             if let Some(it) = ctx.theme.group_list.get_mut(gi).and_then(|g| g.item_list.get_mut(ii)) {
@@ -1311,6 +1417,9 @@ unsafe fn end_drag(hwnd: HWND) {
     };
     ReleaseCapture();
     if was {
+        if let Some(c) = STATE.lock().unwrap().as_mut() {
+            clamp_theme(&mut c.theme);
+        }
         save_theme();
     }
     let _ = hwnd;
