@@ -90,6 +90,8 @@ const IDC_NEWTHEME: usize = 340;
 const IDC_SETBG: usize = 341;
 const IDC_DELTHEME: usize = 342;
 const IDC_IMPORT: usize = 343;
+const IDC_BARLEN: usize = 344;
+const IDC_BARHEIGHT: usize = 345;
 
 const WM_COMMAND_: u32 = 0x0111;
 const WM_PAINT_: u32 = 0x000F;
@@ -254,6 +256,11 @@ unsafe fn run_window() {
     lab("字体", 8, y + 2, 36);
     add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 50, y, 250, 300, IDC_FONTFAM);
     y += 28;
+    lab("长度", 8, y + 2, 36);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 50, y, 60, 22, IDC_BARLEN);
+    lab("高度", 122, y + 2, 36);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 164, y, 60, 22, IDC_BARHEIGHT);
+    y += 28;
     add(hwnd, "BUTTON", "启用", BS_AUTOCHECKBOX_, 50, y, 80, 22, IDC_ENABLED);
     y += 30;
     add(hwnd, "BUTTON", "应用(写回)", BS_PUSHBUTTON_, 8, y, 100, 28, IDC_APPLY);
@@ -404,7 +411,7 @@ unsafe fn load_theme(hwnd: HWND, idx: usize) {
         let ctx = g.as_ref().unwrap();
         if ctx.theme.is_lanscape { (480i32, 320i32) } else { (320i32, 480i32) }
     };
-    SetWindowPos(hwnd, 0, 0, 0, 340 + cw + 30, 30 + ch + 162, SWP_NOMOVE | SWP_NOZORDER);
+    SetWindowPos(hwnd, 0, 0, 0, 340 + cw + 30, 30 + ch + 190, SWP_NOMOVE | SWP_NOZORDER);
     refresh_list(hwnd, 0);
     render_preview(hwnd);
     InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -956,7 +963,21 @@ unsafe fn fill_fields(hwnd: HWND, sel_idx: usize) {
         Some(n) => ctx.fams.iter().position(|x| x.eq_ignore_ascii_case(n)).map(|i| i + 1).unwrap_or(0),
         None => 0,
     };
+    let bar_dims: Option<(i32, i32)> = match sel {
+        Sel::Bar(bi) => Some((ctx.theme.bar_list[bi].length, ctx.theme.bar_list[bi].height)),
+        _ => None,
+    };
     drop(g);
+    match bar_dims {
+        Some((bl, bh)) => {
+            set_text(hwnd, IDC_BARLEN, &bl.to_string());
+            set_text(hwnd, IDC_BARHEIGHT, &bh.to_string());
+        }
+        None => {
+            set_text(hwnd, IDC_BARLEN, "");
+            set_text(hwnd, IDC_BARHEIGHT, "");
+        }
+    }
     set_text(hwnd, IDC_VALUE, &value);
     set_text(hwnd, IDC_X, &pos_x.to_string());
     set_text(hwnd, IDC_Y, &pos_y.to_string());
@@ -1015,6 +1036,8 @@ unsafe fn apply_fields(hwnd: HWND) {
     let size: i32 = ctl_text(hwnd, IDC_SIZE).trim().parse().unwrap_or(24);
     let interval: i32 = ctl_text(hwnd, IDC_INTERVAL).trim().parse().unwrap_or(14);
     let str_len: i32 = ctl_text(hwnd, IDC_STRLEN).trim().parse().unwrap_or(0);
+    let blen: i32 = ctl_text(hwnd, IDC_BARLEN).trim().parse().unwrap_or(0);
+    let bhgt: i32 = ctl_text(hwnd, IDC_BARHEIGHT).trim().parse().unwrap_or(0);
     let fam_sel = SendMessageW(GetDlgItem(hwnd, IDC_FONTFAM as i32), CB_GETCURSEL_, 0, 0);
     let col_s = ctl_text(hwnd, IDC_COLOR);
     let col_s = col_s.trim();
@@ -1057,6 +1080,12 @@ unsafe fn apply_fields(hwnd: HWND) {
                 b.item.pos_y = y;
                 b.item.enabled = enabled;
                 b.item.str_len = str_len;
+                if blen > 0 {
+                    b.length = blen;
+                }
+                if bhgt > 0 {
+                    b.height = bhgt;
+                }
                 if let Some(f) = &mut b.item.font {
                     f.size = size;
                     f.color = color;

@@ -112,15 +112,21 @@ fn draw_bar(c: &mut Canvas, b: &crate::theme::TBar, value: &str, tr: &mut TextRe
     for i in 0..len {
         let col: Option<&[u8]> = if i < cur_len {
             front_col.map(|v| v.as_slice())
+        } else if back_cols.is_empty() {
+            None
         } else {
-            back_cols.get(i).map(|v| v.as_slice())
+            // resample the track texture when the bar length was edited
+            let bi = if back_cols.len() == len { i } else { i * back_cols.len() / len };
+            back_cols.get(bi).map(|v| v.as_slice())
         };
         if let Some(cc) = col {
+            let src_rows = cc.len() / 2;
+            if src_rows == 0 {
+                continue;
+            }
             for y in 0..h {
-                if y * 2 + 1 >= cc.len() {
-                    break;
-                }
-                let px = u16::from_le_bytes([cc[y * 2], cc[y * 2 + 1]]);
+                let sy = if src_rows == h { y } else { y * src_rows / h };
+                let px = u16::from_le_bytes([cc[sy * 2], cc[sy * 2 + 1]]);
                 let tx = b.item.pos_x + i as i32;
                 let ty = b.item.pos_y + y as i32;
                 if tx >= 0 && ty >= 0 && (tx as usize) < c.w && (ty as usize) < c.h {
