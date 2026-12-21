@@ -349,6 +349,10 @@ impl Sensors {
             }
         }
         }
+        if let Some((used, total)) = vram_usage_mb() {
+            self.gpu.vram_used_mb = used;
+            self.gpu.vram_total_mb = total;
+        }
     }
 }
 
@@ -390,4 +394,111 @@ fn gpu_from_readings(rs: &[crate::hwinfo::Reading]) -> Option<GpuMetrics> {
     }
     if let Some(v) = gpu("volt", "GPU Core Voltage (VDDCR_GFX)") { m.gfx_voltage_mv = (v * 1000.0) as f32; }
     if n > 0 { Some(m) } else { None }
+}
+
+/// VRAM usage in MB: (used, total). Used = Windows PDH counter
+/// "\GPU Adapter Memory(*)\Dedicated Usage" (largest adapter, bytes -> MB);
+/// total = registry HardwareInformation.qwMemorySize of the display adapter.
+fn vram_usage_mb() -> Option<(f32, f32)> {
+    let total = vram_total_mb()?;
+    let used = vram_dedicated_usage_bytes()? / 1_048_576.0;
+    Some((used as f32, total))
+}
+
+fn vram_total_mb() -> Option<f32> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_QWORD};
+    let mut best: u64 = 0;
+    for i in 0..8 {
+        let sub = format!(
+            "SYSTEM\\CurrentControlSet\\Control\\Class\\{{4d36e968-e325-11ce-bfc1-08002be10318}}\\{:04}\0",
+            i
+        );
+        let sub_w: Vec<u16> = sub.encode_utf16().collect();
+        let val: Vec<u16> = "HardwareInformation.qwMemorySize\0".encode_utf16().collect();
+        let mut data: u64 = 0;
+        let mut sz: u32 = 8;
+        let st = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                sub_w.as_ptr(),
+                val.as_ptr(),
+                RRF_RT_REG_QWORD,
+                std::ptr::null_mut(),
+                &mut data as *mut u64 as *mut _,
+                &mut sz,
+            )
+        };
+        if st == 0 && data > best {
+            best = data;
+        }
+    }
+    if best > 256 * 1024 * 1024 {
+        Some((best / 1_048_576) as f32)
+    } else {
+        None
+    }
+}
+
+fn vram_dedicated_usage_bytes() -> Option<f64> {
+    use windows_sys::Win32::System::Performance::{
+        PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+        PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W,
+    };
+    unsafe {
+        let mut q: isize = 0;
+        if PdhOpenQueryW(std::ptr::null(), 0, &mut q) != 0 {
+            return None;
+        }
+        let path: Vec<u16> = "\\GPU Adapter Memory(*)\\Dedicated Usage\0".encode_utf16().collect();
+        let mut c: isize = 0;
+        if PdhAddEnglishCounterW(q, path.as_ptr(), 0, &mut c) != 0 {
+            PdhCloseQuery(q);
+            return None;
+        }
+        if PdhCollectQueryData(q) != 0 {
+            PdhCloseQuery(q);
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        if PdhCollectQueryData(q) != 0 {
+            PdhCloseQuery(q);
+            return None;
+        }
+        let fmt: u32 = 0x0000_0200; // PDH_FMT_DOUBLE
+        let mut size: u32 = 0;
+        let mut count: u32 = 0;
+        let st1 = PdhGetFormattedCounterArrayW(c, fmt, &mut size, &mut count, std::ptr::null_mut());
+        if st1 != 0x8000_07D2 {
+            PdhCloseQuery(q);
+            return None; // not PDH_MORE_DATA
+        }
+        let mut buf = vec![0u64; (size as usize + 7) / 8 + 8];
+        let st2 = PdhGetFormattedCounterArrayW(
+            c,
+            fmt,
+            &mut size,
+            &mut count,
+            buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W,
+        );
+        PdhCloseQuery(q);
+        if st2 != 0 {
+            return None;
+        }
+        let items = std::slice::from_raw_parts(
+            buf.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W,
+            count as usize,
+        );
+        let mut max = 0f64;
+        for it in items {
+            let v = it.FmtValue.Anonymous.doubleValue;
+            if v > max {
+                max = v;
+            }
+        }
+        if max > 0.0 {
+            Some(max)
+        } else {
+            None
+        }
+    }
 }

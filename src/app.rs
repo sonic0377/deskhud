@@ -15,8 +15,13 @@ pub fn build_values(s: &Sensors, cfg: &AppConfig) -> HashMap<String, String> {
     m.insert("GpuFan".to_string(), format!("{:.0}", s.gpu.fan_rpm));
     m.insert("GpuPower".to_string(), format!("{:.0}", s.gpu.board_power_w));
     m.insert("GpuFreq".to_string(), format!("{:.0}", s.gpu.gfx_clk_mhz));
-    m.insert("GpuRamLoad".to_string(), format!("{:.0}", s.gpu.mem_activity_pct));
-    m.insert("GpuRam".to_string(), "0".to_string());
+    let vram_pct = if s.gpu.vram_total_mb > 0.0 {
+        s.gpu.vram_used_mb / s.gpu.vram_total_mb * 100.0
+    } else {
+        0.0
+    };
+    m.insert("GpuRamLoad".to_string(), format!("{:.0}", vram_pct));
+    m.insert("GpuRam".to_string(), format!("{:.1}G", s.gpu.vram_used_mb / 1024.0));
     m.insert("CpuLoad".to_string(), format!("{:.0}", s.cpu_load));
     m.insert("CpuFreq".to_string(), format!("{:.1}", s.cpu_freq_mhz / 1000.0));
     m.insert("CpuTemp".to_string(), s.cpu_temp.map(|v| format!("{:.0}", v)).unwrap_or_else(|| "--".into()));

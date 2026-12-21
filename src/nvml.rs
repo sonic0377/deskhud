@@ -131,6 +131,8 @@ impl Nvml {
                 gfx_voltage_mv: 0.0,
                 fan_rpm: rpm as f32,
                 fan_pct: fan_pct as f32,
+                vram_used_mb: 0.0,
+                vram_total_mb: 0.0,
             })
         }
     }

@@ -153,6 +153,8 @@ pub struct GpuMetrics {
     pub gfx_voltage_mv: f32,
     pub fan_rpm: f32,
     pub fan_pct: f32,
+    pub vram_used_mb: f32,
+    pub vram_total_mb: f32,
 }
 
 impl GpuMetrics {
@@ -180,6 +182,8 @@ impl GpuMetrics {
             gfx_voltage_mv: g(S_GFX_VOLTAGE),
             fan_rpm: g(S_FAN_RPM),
             fan_pct: g(S_FAN_PERCENT),
+            vram_used_mb: 0.0,
+            vram_total_mb: 0.0,
         }
     }
 }
