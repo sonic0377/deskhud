@@ -350,7 +350,9 @@ impl Sensors {
         }
         }
         if let Some((used, total)) = vram_usage_mb() {
-            self.gpu.vram_used_mb = used;
+            // low-pass filter: the PDH counter jitters by tens of MB each second
+            let prev = self.gpu.vram_used_mb;
+            self.gpu.vram_used_mb = if prev > 0.0 { prev * 0.7 + used * 0.3 } else { used };
             self.gpu.vram_total_mb = total;
         }
     }
