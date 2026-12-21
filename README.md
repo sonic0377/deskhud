@@ -55,6 +55,8 @@ tools\themedump\build.cmd
 tools\themedump\themedump.exe <原版主题.data> <themes 目录>
 ```
 
+也可以在主题编辑器底部点「导入原版主题(.data)…」直接选文件导入（需要把编译好的 `themedump.exe` + `usb_hid.dll` 放在 exe 同目录或 `tools/themedump/` 下）。
+
 详见 [tools/themedump/README.md](tools/themedump/README.md)。
 
 ## 许可

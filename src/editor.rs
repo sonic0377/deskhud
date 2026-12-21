@@ -89,6 +89,7 @@ const IDC_ADDBTN: usize = 331;
 const IDC_NEWTHEME: usize = 340;
 const IDC_SETBG: usize = 341;
 const IDC_DELTHEME: usize = 342;
+const IDC_IMPORT: usize = 343;
 
 const WM_COMMAND_: u32 = 0x0111;
 const WM_PAINT_: u32 = 0x000F;
@@ -270,6 +271,8 @@ unsafe fn run_window() {
     add(hwnd, "BUTTON", "新建主题…", BS_PUSHBUTTON_, 8, y, 100, 26, IDC_NEWTHEME);
     add(hwnd, "BUTTON", "设置背景图…", BS_PUSHBUTTON_, 116, y, 110, 26, IDC_SETBG);
     add(hwnd, "BUTTON", "删除主题…", BS_PUSHBUTTON_, 232, y, 98, 26, IDC_DELTHEME);
+    y += 34;
+    add(hwnd, "BUTTON", "导入原版主题(.data)…", BS_PUSHBUTTON_, 8, y, 150, 26, IDC_IMPORT);
 
     init_state(hwnd, cb);
     ShowWindow(hwnd, 5);
@@ -401,7 +404,7 @@ unsafe fn load_theme(hwnd: HWND, idx: usize) {
         let ctx = g.as_ref().unwrap();
         if ctx.theme.is_lanscape { (480i32, 320i32) } else { (320i32, 480i32) }
     };
-    SetWindowPos(hwnd, 0, 0, 0, 340 + cw + 30, 30 + ch + 128, SWP_NOMOVE | SWP_NOZORDER);
+    SetWindowPos(hwnd, 0, 0, 0, 340 + cw + 30, 30 + ch + 162, SWP_NOMOVE | SWP_NOZORDER);
     refresh_list(hwnd, 0);
     render_preview(hwnd);
     InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -783,6 +786,87 @@ unsafe fn set_background(hwnd: HWND) {
 
 
 /// Delete the currently selected theme: confirm -> remove folder -> drop from index -> switch to another.
+
+/// Import an original UsbMonitor theme file (.data) via the external themedump.exe tool.
+unsafe fn import_theme(hwnd: HWND) {
+    let filter: Vec<u16> = "原版主题 (*.data)\0*.data\0所有文件 (*.*)\0*.*\0\0".encode_utf16().collect();
+    let title: Vec<u16> = "选择原版主题文件 (.data)\0".encode_utf16().collect();
+    let mut file_buf = [0u16; 1024];
+    let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file_buf.as_mut_ptr();
+    ofn.nMaxFile = 1024;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.Flags = 0x4 | 0x800 | 0x1000 | 0x80000;
+    if GetOpenFileNameW(&mut ofn) == 0 {
+        return;
+    }
+    let end = file_buf.iter().position(|&c| c == 0).unwrap_or(0);
+    let path = String::from_utf16_lossy(&file_buf[..end]);
+    let stem = std::path::Path::new(&path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    // locate themedump.exe: next to the exe, in <exe>/tools/themedump, or ../tools/themedump
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_default();
+    let cands = [
+        exe_dir.join("themedump.exe"),
+        exe_dir.join("tools").join("themedump").join("themedump.exe"),
+        exe_dir.join("..").join("tools").join("themedump").join("themedump.exe"),
+    ];
+    let Some(tool) = cands.iter().find(|p| p.exists()) else {
+        msg_box(hwnd, "未找到 themedump.exe（请先用 tools/themedump/build.cmd 编译，并把 themedump.exe + usb_hid.dll 放到 exe 同目录或 tools/themedump 目录）");
+        return;
+    };
+    let themes_dir = {
+        let g = STATE.lock().unwrap();
+        match g.as_ref() {
+            Some(c) => c.themes_dir.clone(),
+            None => return,
+        }
+    };
+    match std::process::Command::new(tool).arg(&path).arg(&themes_dir).output() {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            let out = String::from_utf8_lossy(&o.stdout);
+            msg_box(hwnd, &format!("转换失败：{}", out.trim()));
+            return;
+        }
+        Err(e) => {
+            msg_box(hwnd, &format!("无法运行 themedump.exe：{e}"));
+            return;
+        }
+    }
+    // reload the theme index and select the imported theme
+    let names: Vec<String> = std::fs::read_to_string(themes_dir.join("index.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_default();
+    if names.is_empty() {
+        msg_box(hwnd, "导入后 index.json 读取失败");
+        return;
+    }
+    if let Some(c) = STATE.lock().unwrap().as_mut() {
+        c.theme_names = names.clone();
+    }
+    let cb = GetDlgItem(hwnd, IDC_THEME as i32);
+    SendMessageW(cb, CB_RESETCONTENT_, 0, 0);
+    for n in &names {
+        let w = wide(n);
+        SendMessageW(cb, CB_ADDSTRING_, 0, w.as_ptr() as isize);
+    }
+    let sel = names.iter().position(|n| n == &stem).unwrap_or(names.len() - 1);
+    SendMessageW(cb, CB_SETCURSEL_, sel, 0);
+    load_theme(hwnd, sel);
+    set_config_theme_index(sel);
+}
+
 unsafe fn delete_theme(hwnd: HWND) {
     let cb = GetDlgItem(hwnd, IDC_THEME as i32);
     let idx = SendMessageW(cb, CB_GETCURSEL_, 0, 0);
@@ -1251,6 +1335,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 IDC_DELTHEME => {
                     delete_theme(hwnd);
+                }
+                IDC_IMPORT => {
+                    import_theme(hwnd);
                 }
                 _ => {}
             }
