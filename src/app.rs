@@ -10,7 +10,9 @@ use std::path::Path;
 
 pub fn build_values(s: &Sensors, cfg: &AppConfig) -> HashMap<String, String> {
     let mut m = HashMap::new();
-    m.insert("GpuTemp".to_string(), format!("{:.0}", s.gpu.temp_edge_c));
+    // optional Fahrenheit display
+    let ft = |c: f32| -> f32 { if cfg.fah_temp { c * 9.0 / 5.0 + 32.0 } else { c } };
+    m.insert("GpuTemp".to_string(), format!("{:.0}", ft(s.gpu.temp_edge_c)));
     m.insert("GpuLoad".to_string(), format!("{:.0}", s.gpu.gfx_activity_pct));
     m.insert("GpuFan".to_string(), format!("{:.0}", s.gpu.fan_rpm));
     m.insert("GpuPower".to_string(), format!("{:.0}", s.gpu.board_power_w));
@@ -24,13 +26,13 @@ pub fn build_values(s: &Sensors, cfg: &AppConfig) -> HashMap<String, String> {
     m.insert("GpuRam".to_string(), format!("{:.1}G", s.gpu.vram_used_mb / 1024.0));
     m.insert("CpuLoad".to_string(), format!("{:.0}", s.cpu_load));
     m.insert("CpuFreq".to_string(), format!("{:.1}", s.cpu_freq_mhz / 1000.0));
-    m.insert("CpuTemp".to_string(), s.cpu_temp.map(|v| format!("{:.0}", v)).unwrap_or_else(|| "--".into()));
+    m.insert("CpuTemp".to_string(), s.cpu_temp.map(|v| format!("{:.0}", ft(v))).unwrap_or_else(|| "--".into()));
     m.insert("CpuPower".to_string(), s.cpu_power.map(|v| format!("{:.0}", v)).unwrap_or_else(|| "---".into()));
     m.insert("CpuFan".to_string(), s.cpu_fan.map(|v| format!("{:.0}", v)).unwrap_or_else(|| "-----".into()));
     m.insert("RamLoad".to_string(), format!("{:.0}", s.ram_load));
     m.insert("RamValue".to_string(), format!("{:.1}G", s.ram_used_gb));
     m.insert("HDDLoad".to_string(), format!("{:.0}", s.hdd_load));
-    m.insert("HDDTemp".to_string(), s.hdd_temp.map(|v| format!("{:.0}", v)).unwrap_or_else(|| "--".into()));
+    m.insert("HDDTemp".to_string(), s.hdd_temp.map(|v| format!("{:.0}", ft(v))).unwrap_or_else(|| "--".into()));
     m.insert("Volume".to_string(), format!("{:.0}", s.volume_pct));
     m.insert("VulomeLoad".to_string(), format!("{:.0}", s.volume_pct));
     m.insert("InternetUp".to_string(), format!("{:.1}", s.net_up_bps / 1048576.0));
@@ -85,7 +87,8 @@ impl App {
         let theme = Theme::load(&theme_dir.join("theme.json"))?;
         let (tw, thh) = if theme.is_lanscape { (480usize, 320usize) } else { (320usize, 480usize) };
         let tr = TextRender::new(tw, thh)?;
-        let sensors = Sensors::new();
+        let mut sensors = Sensors::new();
+        sensors.apply_cfg(&cfg);
         let port = match com {
             Some(p) if !p.is_empty() && p != "auto" => p.to_string(),
             _ if !cfg.port.is_empty() => cfg.port.clone(),
@@ -140,6 +143,7 @@ impl App {
         let theme = Theme::load(&theme_dir.join("theme.json"))?;
         let (tw, thh) = if theme.is_lanscape { (480usize, 320usize) } else { (320usize, 480usize) };
         let tr = TextRender::new(tw, thh)?;
+        self.sensors.apply_cfg(&cfg);
         self.cfg = cfg;
         self.theme = theme;
         self.theme_dir = theme_dir;

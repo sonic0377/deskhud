@@ -96,6 +96,12 @@ pub struct Sensors {
     pub net_down_bps: f64,
     pub net_if: String,
     net_state: Option<(u64, u64, std::time::Instant)>,
+    // data-source selections from config (original app's "源" settings)
+    pub cpu_temp_sensor: String,
+    pub cpu_fan_sensor: String,
+    pub hdd_index: i32,
+    pub skip_disk: bool,
+    net_want: String,
 }
 
 impl Sensors {
@@ -125,15 +131,38 @@ impl Sensors {
             hdd_temp: None,
             volume_pct: 0.0,
             hdd_load: 0.0,
-            disk_handles: open_disk_handles(),
+            disk_handles: open_disk_handles(-1),
             disk_last: None,
             net_up_bps: 0.0,
             net_down_bps: 0.0,
             net_if: String::new(),
             net_state: None,
+            cpu_temp_sensor: String::new(),
+            cpu_fan_sensor: String::new(),
+            hdd_index: -1,
+            skip_disk: false,
+            net_want: String::new(),
         };
         s.update();
         s
+    }
+
+    /// Apply the data-source choices from the config (sensor sub-names, drive, NIC...).
+    pub fn apply_cfg(&mut self, cfg: &crate::config::AppConfig) {
+        self.cpu_temp_sensor = cfg.cpu_temp_sensor_sub_name.trim().to_string();
+        self.cpu_fan_sensor = cfg.cpu_fan_sensor_sub_name.trim().to_string();
+        let old_hdd = self.hdd_index;
+        self.hdd_index = cfg.hdd_index;
+        self.skip_disk = cfg.is_un_read_hard_disk;
+        let net = cfg.netcard_name.trim().to_string();
+        if net != self.net_want {
+            self.net_want = net;
+            self.net_state = None;
+        }
+        if old_hdd != self.hdd_index || self.skip_disk {
+            self.disk_handles = open_disk_handles(if self.skip_disk { -2 } else { self.hdd_index });
+            self.disk_last = None;
+        }
     }
 
     pub fn update(&mut self) {
@@ -204,15 +233,41 @@ impl Sensors {
         let mut gpu_sdk: Option<GpuMetrics> = None;
         if let Some(hw) = &self.hw {
             let rs = hw.scan();
-            self.cpu_temp = hw.find(&rs, "temp", "Tctl/Tdie").map(|r| r.value as f32);
+            let want_t = self.cpu_temp_sensor.trim();
+            self.cpu_temp = if want_t.is_empty() {
+                hw.find(&rs, "temp", "Tctl/Tdie").map(|r| r.value as f32)
+            } else {
+                rs.iter()
+                    .find(|r| r.kind == "temp" && r.name == want_t && r.dev.contains("CPU"))
+                    .or_else(|| rs.iter().find(|r| r.kind == "temp" && r.name == want_t))
+                    .map(|r| r.value as f32)
+            };
             self.cpu_power = hw.find(&rs, "power", "CPU Package Power").map(|r| r.value as f32);
-            self.cpu_fan = rs.iter().find(|r| r.kind == "fan" && r.name == "CPU").map(|r| r.value as f32);
-            self.hdd_temp = hw.find(&rs, "temp", "Drive Temperature").map(|r| r.value as f32);
+            let want_f = self.cpu_fan_sensor.trim();
+            self.cpu_fan = if want_f.is_empty() {
+                rs.iter().find(|r| r.kind == "fan" && r.name == "CPU").map(|r| r.value as f32)
+            } else {
+                rs.iter().find(|r| r.kind == "fan" && r.name == want_f).map(|r| r.value as f32)
+            };
+            self.hdd_temp = if self.skip_disk {
+                None
+            } else {
+                let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+                let cands: Vec<&crate::hwinfo::Reading> = rs
+                    .iter()
+                    .filter(|r| r.kind == "temp" && r.name == "Drive Temperature" && seen.insert(r.dev.as_str()))
+                    .collect();
+                let idx = if self.hdd_index >= 0 { self.hdd_index as usize } else { 0 };
+                cands.get(idx).map(|r| r.value as f32)
+            };
             gpu_sdk = gpu_from_readings(&rs);
         }
 
         // disk activity % — handles stay open so counters accumulate; use deltas
         unsafe {
+            if self.disk_handles.is_empty() {
+                self.hdd_load = 0.0;
+            }
             let mut q: i64 = 0;
             let mut idle: i64 = 0;
             for &h in &self.disk_handles {
@@ -262,14 +317,30 @@ impl Sensors {
             if GetIfTable2(&mut table) == 0 && !table.is_null() {
                 let n = (*table).NumEntries as usize;
                 let rows = std::slice::from_raw_parts((*table).Table.as_ptr() as *const MIB_IF_ROW2, n);
+                let alias_of = |r: &MIB_IF_ROW2| -> String {
+                    let raw = &r.Alias;
+                    let end = raw.iter().position(|c| *c == 0).unwrap_or(raw.len());
+                    String::from_utf16_lossy(&raw[..end])
+                };
+                let want = self.net_want.trim().to_string();
                 let mut best: Option<&MIB_IF_ROW2> = None;
-                for r in rows {
-                    if r.OperStatus == IfOperStatusUp
-                        && r.Type != IF_TYPE_SOFTWARE_LOOPBACK
-                        && (r.InterfaceAndOperStatusFlags._bitfield & 1) != 0
-                    {
-                        if best.map_or(true, |b| r.ReceiveLinkSpeed > b.ReceiveLinkSpeed) {
+                if !want.is_empty() {
+                    for r in rows {
+                        if alias_of(r) == want {
                             best = Some(r);
+                            break;
+                        }
+                    }
+                }
+                if best.is_none() {
+                    for r in rows {
+                        if r.OperStatus == IfOperStatusUp
+                            && r.Type != IF_TYPE_SOFTWARE_LOOPBACK
+                            && (r.InterfaceAndOperStatusFlags._bitfield & 1) != 0
+                        {
+                            if best.map_or(true, |b| r.ReceiveLinkSpeed > b.ReceiveLinkSpeed) {
+                                best = Some(r);
+                            }
                         }
                     }
                 }
@@ -365,9 +436,10 @@ fn num_cpus() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8)
 }
 
-fn open_disk_handles() -> Vec<isize> {
+fn open_disk_handles(hdd_index: i32) -> Vec<isize> {
     let mut v = Vec::new();
-    for n in 0..4 {
+    let idxs: Vec<u32> = if hdd_index >= 0 { vec![hdd_index as u32] } else { (0..4).collect() };
+    for n in idxs {
         let path: Vec<u16> = format!("\\\\.\\PhysicalDrive{}\0", n).encode_utf16().collect();
         let h = unsafe { CreateFileW(path.as_ptr(), 0, 3, std::ptr::null(), 3, 0, 0) };
         if h != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
@@ -554,4 +626,29 @@ fn cpu_perf_freq_mhz() -> Option<f32> {
             _ => None,
         }
     }
+}
+
+/// Names (aliases) of all non-loopback network interfaces, for the settings dialog.
+pub fn net_interfaces() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    unsafe {
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if GetIfTable2(&mut table) == 0 && !table.is_null() {
+            let n = (*table).NumEntries as usize;
+            let rows = std::slice::from_raw_parts((*table).Table.as_ptr() as *const MIB_IF_ROW2, n);
+            for r in rows {
+                if r.Type == IF_TYPE_SOFTWARE_LOOPBACK {
+                    continue;
+                }
+                let raw = &r.Alias;
+                let end = raw.iter().position(|c| *c == 0).unwrap_or(raw.len());
+                let alias = String::from_utf16_lossy(&raw[..end]);
+                if !alias.is_empty() && !out.contains(&alias) {
+                    out.push(alias);
+                }
+            }
+            FreeMibTable(table as *const std::ffi::c_void);
+        }
+    }
+    out
 }

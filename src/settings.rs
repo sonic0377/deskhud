@@ -43,6 +43,13 @@ const IDC_EDIT_PORT: usize = 106;
 const IDC_BTN_SAVE: usize = 107;
 const IDC_BTN_CLOSE: usize = 108;
 const IDC_COMBO_CITY: usize = 109;
+const IDC_COMBO_CPUTEMP_SENSOR: usize = 110;
+const IDC_COMBO_CPUFAN_SENSOR: usize = 111;
+const IDC_COMBO_HDD: usize = 112;
+const IDC_COMBO_NET: usize = 113;
+const IDC_CHK_FAH: usize = 114;
+const IDC_CHK_NOREAD: usize = 115;
+const CB_GETLBTEXT_: u32 = 0x0148;
 
 const WM_APP_: u32 = 0x8000;
 const WM_SHOW_SETTINGS: u32 = WM_APP_ + 2;
@@ -89,6 +96,12 @@ struct SettingsState {
     autostart: bool,
     port: String,
     themes: Vec<String>,
+    cpu_temp: String,
+    cpu_fan: String,
+    hdd: i64,
+    netcard: String,
+    fah: bool,
+    noread: bool,
 }
 
 fn load_state() -> SettingsState {
@@ -119,6 +132,12 @@ fn load_state() -> SettingsState {
                 .unwrap_or(0)
         },
         themes,
+        cpu_temp: cfg.get("cpuTempSensorSubName").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        cpu_fan: cfg.get("cpuFanSensorSubName").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        hdd: cfg.get("hddIndex").and_then(|v| v.as_i64()).unwrap_or(-1),
+        netcard: cfg.get("netcardName").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        fah: cfg.get("fahTemp").and_then(|v| v.as_bool()).unwrap_or(false),
+        noread: cfg.get("isUnReadHardDisk").and_then(|v| v.as_bool()).unwrap_or(false),
     }
 }
 
@@ -146,6 +165,57 @@ unsafe fn add(parent: HWND, class: &str, text: &str, style: u32, x: i32, y: i32,
 
 const WM_SETFONT_: u32 = 0x0030;
 
+
+/// Options for the data-source combos: (CPU temp sensor names, fan names, drive names).
+fn sensor_lists() -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut temps = Vec::new();
+    let mut fans = Vec::new();
+    let mut drives = Vec::new();
+    if let Ok(h) = crate::hwinfo::Hwinfo::open(&crate::hwinfo::default_dll_path()) {
+        let rs = h.scan();
+        for r in &rs {
+            if r.kind == "temp" && r.dev.contains("CPU") && !temps.contains(&r.name.clone()) {
+                temps.push(r.name.clone());
+            }
+            if r.kind == "fan" && !fans.contains(&r.name.clone()) {
+                fans.push(r.name.clone());
+            }
+            if r.kind == "temp" && r.name == "Drive Temperature" && !drives.contains(&r.dev.clone()) {
+                drives.push(r.dev.clone());
+            }
+        }
+    }
+    (temps, fans, drives)
+}
+
+/// Fill a combobox with "(自动)" + items, selecting `cur` when present.
+unsafe fn fill_source_combo(cb: HWND, cur: &str, items: &[String]) -> usize {
+    let auto = wide("(自动)");
+    SendMessageW(cb, CB_ADDSTRING_, 0, auto.as_ptr() as isize);
+    let mut sel = 0usize;
+    for (i, it) in items.iter().enumerate() {
+        let w = wide(it);
+        SendMessageW(cb, CB_ADDSTRING_, 0, w.as_ptr() as isize);
+        if !cur.is_empty() && it == cur {
+            sel = i + 1;
+        }
+    }
+    SendMessageW(cb, CB_SETCURSEL_, sel, 0);
+    sel
+}
+
+/// Text of the selected item of a source combobox ("" for "(自动)").
+unsafe fn combo_text(hwnd: HWND, id: usize) -> String {
+    let cb = GetDlgItem(hwnd, id as i32);
+    let i = SendMessageW(cb, CB_GETCURSEL_, 0, 0);
+    if i <= 0 {
+        return String::new();
+    }
+    let mut buf = [0u16; 512];
+    let n = SendMessageW(cb, CB_GETLBTEXT_, i as usize, buf.as_mut_ptr() as isize);
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
 unsafe fn run_window() {
     let hinst = GetModuleHandleW(std::ptr::null());
     let cls = wide("DeskHUDSettings");
@@ -169,10 +239,10 @@ unsafe fn run_window() {
         cls.as_ptr(),
         title.as_ptr(),
         WS_CAPTION_ | WS_SYSMENU_ | WS_MINIMIZEBOX_,
-        200,
         180,
-        380,
-        360,
+        120,
+        430,
+        600,
         0,
         0,
         hinst,
@@ -227,8 +297,46 @@ unsafe fn run_window() {
     let _ = ep;
     y += 44;
 
-    add(hwnd, "BUTTON", "保存", BS_PUSHBUTTON_, 180, y, 80, 28, IDC_BTN_SAVE);
-    add(hwnd, "BUTTON", "关闭", BS_PUSHBUTTON_, 270, y, 80, 28, IDC_BTN_CLOSE);
+    // ---- data-source selection (original app's "源" settings) ----
+    let (cpu_temps, cpu_fans, drives) = sensor_lists();
+    add(hwnd, "STATIC", "CPU温度传感器", 0, 12, y + 4, 100, 20, 0);
+    let cb_t = add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 116, y, 300, 260, IDC_COMBO_CPUTEMP_SENSOR);
+    fill_source_combo(cb_t, &st.cpu_temp, &cpu_temps);
+    y += 32;
+
+    add(hwnd, "STATIC", "CPU风扇", 0, 12, y + 4, 100, 20, 0);
+    let cb_f = add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 116, y, 300, 260, IDC_COMBO_CPUFAN_SENSOR);
+    fill_source_combo(cb_f, &st.cpu_fan, &cpu_fans);
+    y += 32;
+
+    add(hwnd, "STATIC", "硬盘(SMART)", 0, 12, y + 4, 100, 20, 0);
+    let cb_d = add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 116, y, 300, 260, IDC_COMBO_HDD);
+    {
+        let auto = wide("(自动)");
+        SendMessageW(cb_d, CB_ADDSTRING_, 0, auto.as_ptr() as isize);
+        for d in &drives {
+            let w = wide(d);
+            SendMessageW(cb_d, CB_ADDSTRING_, 0, w.as_ptr() as isize);
+        }
+        let sel = if st.hdd >= 0 { (st.hdd as usize + 1).min(drives.len()) } else { 0 };
+        SendMessageW(cb_d, CB_SETCURSEL_, sel, 0);
+    }
+    y += 32;
+
+    let nets = crate::sensors::net_interfaces();
+    add(hwnd, "STATIC", "网卡", 0, 12, y + 4, 100, 20, 0);
+    let cb_n = add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 116, y, 300, 260, IDC_COMBO_NET);
+    fill_source_combo(cb_n, &st.netcard, &nets);
+    y += 36;
+
+    add(hwnd, "BUTTON", "华氏度", BS_AUTOCHECKBOX_, 12, y, 90, 22, IDC_CHK_FAH);
+    SendMessageW(FindWindowChild(hwnd, IDC_CHK_FAH), BM_SETCHECK_, if st.fah { 1 } else { 0 }, 0);
+    add(hwnd, "BUTTON", "禁止读盘", BS_AUTOCHECKBOX_, 130, y, 110, 22, IDC_CHK_NOREAD);
+    SendMessageW(FindWindowChild(hwnd, IDC_CHK_NOREAD), BM_SETCHECK_, if st.noread { 1 } else { 0 }, 0);
+    y += 40;
+
+    add(hwnd, "BUTTON", "保存", BS_PUSHBUTTON_, 210, y, 80, 28, IDC_BTN_SAVE);
+    add(hwnd, "BUTTON", "关闭", BS_PUSHBUTTON_, 310, y, 80, 28, IDC_BTN_CLOSE);
 
     const SW_SHOW_: i32 = 5;
     ShowWindow(hwnd, SW_SHOW_);
