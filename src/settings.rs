@@ -45,6 +45,7 @@ const IDC_BTN_CLOSE: usize = 108;
 const IDC_COMBO_CITY: usize = 109;
 const IDC_COMBO_CPUTEMP_SENSOR: usize = 110;
 const IDC_COMBO_CPUFAN_SENSOR: usize = 111;
+const IDC_COMBO_PUMP: usize = 116;
 const IDC_COMBO_HDD: usize = 112;
 const IDC_COMBO_NET: usize = 113;
 const IDC_CHK_FAH: usize = 114;
@@ -98,6 +99,7 @@ struct SettingsState {
     themes: Vec<String>,
     cpu_temp: String,
     cpu_fan: String,
+    cpu_pump: String,
     hdd: i64,
     netcard: String,
     fah: bool,
@@ -134,6 +136,7 @@ fn load_state() -> SettingsState {
         themes,
         cpu_temp: cfg.get("cpuTempSensorSubName").and_then(|v| v.as_str()).unwrap_or("").to_string(),
         cpu_fan: cfg.get("cpuFanSensorSubName").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        cpu_pump: cfg.get("cpuPumpSensorSubName").and_then(|v| v.as_str()).unwrap_or("").to_string(),
         hdd: cfg.get("hddIndex").and_then(|v| v.as_i64()).unwrap_or(-1),
         netcard: cfg.get("netcardName").and_then(|v| v.as_str()).unwrap_or("").to_string(),
         fah: cfg.get("fahTemp").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -177,7 +180,7 @@ fn sensor_lists() -> (Vec<String>, Vec<String>, Vec<String>) {
             if r.kind == "temp" && r.dev.contains("CPU") && !temps.contains(&r.name.clone()) {
                 temps.push(r.name.clone());
             }
-            if r.kind == "fan" && !fans.contains(&r.name.clone()) {
+            if r.kind == "fan" && !r.dev.contains("GPU") && !fans.contains(&r.name.clone()) {
                 fans.push(r.name.clone());
             }
             if r.kind == "temp" && r.name == "Drive Temperature" && !drives.contains(&r.dev.clone()) {
@@ -242,7 +245,7 @@ unsafe fn run_window() {
         180,
         120,
         430,
-        600,
+        650,
         0,
         0,
         hinst,
@@ -307,6 +310,11 @@ unsafe fn run_window() {
     add(hwnd, "STATIC", "CPU风扇", 0, 12, y + 4, 100, 20, 0);
     let cb_f = add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 116, y, 300, 260, IDC_COMBO_CPUFAN_SENSOR);
     fill_source_combo(cb_f, &st.cpu_fan, &cpu_fans);
+    y += 32;
+
+    add(hwnd, "STATIC", "水泵(CPU_OPT)", 0, 12, y + 4, 104, 20, 0);
+    let cb_p = add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 116, y, 300, 260, IDC_COMBO_PUMP);
+    fill_source_combo(cb_p, &st.cpu_pump, &cpu_fans);
     y += 32;
 
     add(hwnd, "STATIC", "硬盘(SMART)", 0, 12, y + 4, 100, 20, 0);

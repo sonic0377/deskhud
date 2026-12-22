@@ -87,6 +87,7 @@ pub struct Sensors {
     pub cpu_temp: Option<f32>,
     pub cpu_power: Option<f32>,
     pub cpu_fan: Option<f32>,
+    pub cpu_pump: Option<f32>,
     pub hdd_temp: Option<f32>,
     pub volume_pct: f32,
     pub hdd_load: f32,
@@ -99,6 +100,7 @@ pub struct Sensors {
     // data-source selections from config (original app's "源" settings)
     pub cpu_temp_sensor: String,
     pub cpu_fan_sensor: String,
+    pub cpu_pump_sensor: String,
     pub hdd_index: i32,
     pub skip_disk: bool,
     net_want: String,
@@ -128,6 +130,7 @@ impl Sensors {
             cpu_temp: None,
             cpu_power: None,
             cpu_fan: None,
+            cpu_pump: None,
             hdd_temp: None,
             volume_pct: 0.0,
             hdd_load: 0.0,
@@ -139,6 +142,7 @@ impl Sensors {
             net_state: None,
             cpu_temp_sensor: String::new(),
             cpu_fan_sensor: String::new(),
+            cpu_pump_sensor: String::new(),
             hdd_index: -1,
             skip_disk: false,
             net_want: String::new(),
@@ -151,6 +155,7 @@ impl Sensors {
     pub fn apply_cfg(&mut self, cfg: &crate::config::AppConfig) {
         self.cpu_temp_sensor = cfg.cpu_temp_sensor_sub_name.trim().to_string();
         self.cpu_fan_sensor = cfg.cpu_fan_sensor_sub_name.trim().to_string();
+        self.cpu_pump_sensor = cfg.cpu_pump_sensor_sub_name.trim().to_string();
         let old_hdd = self.hdd_index;
         self.hdd_index = cfg.hdd_index;
         self.skip_disk = cfg.is_un_read_hard_disk;
@@ -248,6 +253,15 @@ impl Sensors {
                 rs.iter().find(|r| r.kind == "fan" && r.name == "CPU").map(|r| r.value as f32)
             } else {
                 rs.iter().find(|r| r.kind == "fan" && r.name == want_f).map(|r| r.value as f32)
+            };
+            let want_p = self.cpu_pump_sensor.trim();
+            self.cpu_pump = if want_p.is_empty() {
+                None
+            } else {
+                rs.iter()
+                    .find(|r| r.kind == "fan" && r.name == want_p && !r.dev.contains("GPU"))
+                    .or_else(|| rs.iter().find(|r| r.kind == "fan" && r.name == want_p))
+                    .map(|r| r.value as f32)
             };
             self.hdd_temp = if self.skip_disk {
                 None
