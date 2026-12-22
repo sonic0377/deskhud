@@ -183,6 +183,9 @@ impl Sensors {
                 }
             }
         }
+        if let Some(f) = cpu_perf_freq_mhz() {
+            self.cpu_freq_mhz = f;
+        }
 
         // RAM
         unsafe {
@@ -501,6 +504,54 @@ fn vram_dedicated_usage_bytes() -> Option<f64> {
             Some(max)
         } else {
             None
+        }
+    }
+}
+
+/// Real (boost-aware) CPU frequency in MHz from the Windows performance counters:
+/// Actual = Processor Frequency (nominal) x "% Processor Performance" / 100.
+fn cpu_perf_freq_mhz() -> Option<f32> {
+    use windows_sys::Win32::System::Performance::{
+        PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterValue,
+        PdhOpenQueryW, PDH_FMT_COUNTERVALUE,
+    };
+    unsafe {
+        let mut q: isize = 0;
+        if PdhOpenQueryW(std::ptr::null(), 0, &mut q) != 0 {
+            return None;
+        }
+        let p1: Vec<u16> = "\\Processor Information(_Total)\\% Processor Performance\0".encode_utf16().collect();
+        let p2: Vec<u16> = "\\Processor Information(_Total)\\Processor Frequency\0".encode_utf16().collect();
+        let (mut c1, mut c2): (isize, isize) = (0, 0);
+        let ok = PdhAddEnglishCounterW(q, p1.as_ptr(), 0, &mut c1) == 0
+            && PdhAddEnglishCounterW(q, p2.as_ptr(), 0, &mut c2) == 0;
+        if !ok {
+            PdhCloseQuery(q);
+            return None;
+        }
+        let read = |c: isize| -> Option<f64> {
+            let mut v: PDH_FMT_COUNTERVALUE = std::mem::zeroed();
+            if PdhGetFormattedCounterValue(c, 0x0000_0200 /* PDH_FMT_DOUBLE */, std::ptr::null_mut(), &mut v) == 0 {
+                Some(v.Anonymous.doubleValue)
+            } else {
+                None
+            }
+        };
+        if PdhCollectQueryData(q) != 0 {
+            PdhCloseQuery(q);
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        if PdhCollectQueryData(q) != 0 {
+            PdhCloseQuery(q);
+            return None;
+        }
+        let perf = read(c1);
+        let freq = read(c2);
+        PdhCloseQuery(q);
+        match (perf, freq) {
+            (Some(p), Some(f)) if f > 0.0 && p > 0.0 => Some((f * p / 100.0) as f32),
+            _ => None,
         }
     }
 }
