@@ -239,21 +239,24 @@ impl Sensors {
         if let Some(hw) = &self.hw {
             let rs = hw.scan();
             let want_t = self.cpu_temp_sensor.trim();
-            self.cpu_temp = if want_t.is_empty() {
-                hw.find(&rs, "temp", "Tctl/Tdie").map(|r| r.value as f32)
-            } else {
-                rs.iter()
-                    .find(|r| r.kind == "temp" && r.name == want_t && r.dev.contains("CPU"))
-                    .or_else(|| rs.iter().find(|r| r.kind == "temp" && r.name == want_t))
-                    .map(|r| r.value as f32)
-            };
+            // configured name first, then the classic default, then any CPU temperature
+            self.cpu_temp = rs
+                .iter()
+                .find(|r| r.kind == "temp" && !want_t.is_empty() && r.name == want_t && r.dev.contains("CPU"))
+                .or_else(|| rs.iter().find(|r| r.kind == "temp" && !want_t.is_empty() && r.name == want_t))
+                .or_else(|| rs.iter().find(|r| r.kind == "temp" && r.name == "Tctl/Tdie"))
+                .or_else(|| rs.iter().find(|r| r.kind == "temp" && r.dev.contains("CPU")))
+                .map(|r| r.value as f32);
             self.cpu_power = hw.find(&rs, "power", "CPU Package Power").map(|r| r.value as f32);
             let want_f = self.cpu_fan_sensor.trim();
-            self.cpu_fan = if want_f.is_empty() {
-                rs.iter().find(|r| r.kind == "fan" && r.name == "CPU").map(|r| r.value as f32)
-            } else {
-                rs.iter().find(|r| r.kind == "fan" && r.name == want_f).map(|r| r.value as f32)
-            };
+            // configured name first, then the classic "CPU" header, then any non-GPU fan
+            self.cpu_fan = rs
+                .iter()
+                .find(|r| r.kind == "fan" && !want_f.is_empty() && r.name == want_f && !r.dev.contains("GPU"))
+                .or_else(|| rs.iter().find(|r| r.kind == "fan" && !want_f.is_empty() && r.name == want_f))
+                .or_else(|| rs.iter().find(|r| r.kind == "fan" && r.name == "CPU"))
+                .or_else(|| rs.iter().find(|r| r.kind == "fan" && !r.dev.contains("GPU")))
+                .map(|r| r.value as f32);
             let want_p = self.cpu_pump_sensor.trim();
             self.cpu_pump = if want_p.is_empty() {
                 None
@@ -340,7 +343,7 @@ impl Sensors {
                 let mut best: Option<&MIB_IF_ROW2> = None;
                 if !want.is_empty() {
                     for r in rows {
-                        if alias_of(r) == want {
+                        if alias_of(r) == want && r.Type != IF_TYPE_SOFTWARE_LOOPBACK {
                             best = Some(r);
                             break;
                         }

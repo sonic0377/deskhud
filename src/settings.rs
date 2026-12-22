@@ -433,6 +433,24 @@ unsafe fn save_settings(hwnd: HWND) {
             cfg["weatherLon"] = serde_json::json!(c.2);
         }
     }
+    // data-source selections
+    let ct = combo_text(hwnd, IDC_COMBO_CPUTEMP_SENSOR);
+    let cf = combo_text(hwnd, IDC_COMBO_CPUFAN_SENSOR);
+    let cp = combo_text(hwnd, IDC_COMBO_PUMP);
+    let hd = SendMessageW(GetDlgItem(hwnd, IDC_COMBO_HDD as i32), CB_GETCURSEL_, 0, 0) as i64 - 1;
+    let nt = combo_text(hwnd, IDC_COMBO_NET);
+    let fah = SendMessageW(GetDlgItem(hwnd, IDC_CHK_FAH as i32), BM_GETCHECK_, 0, 0) != 0;
+    let noread = SendMessageW(GetDlgItem(hwnd, IDC_CHK_NOREAD as i32), BM_GETCHECK_, 0, 0) != 0;
+    cfg["cpuTempSensorSubName"] = serde_json::json!(ct);
+    cfg["cpuFanSensorSubName"] = serde_json::json!(cf);
+    cfg["cpuPumpSensorSubName"] = serde_json::json!(cp);
+    cfg["hddIndex"] = serde_json::json!(hd);
+    cfg["netcardName"] = serde_json::json!(nt);
+    cfg["fahTemp"] = serde_json::json!(fah);
+    cfg["isUnReadHardDisk"] = serde_json::json!(noread);
+    // keep netcardIndex in sync (index into net_interfaces order, -1 when auto)
+    let nets = crate::sensors::net_interfaces();
+    cfg["netcardIndex"] = serde_json::json!(if nt.is_empty() { -1 } else { nets.iter().position(|n| *n == nt).map(|i| i as i64).unwrap_or(-1) });
     let _ = port;
     if let Ok(s) = serde_json::to_string_pretty(&cfg) {
         let _ = std::fs::write(&path, s);

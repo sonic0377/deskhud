@@ -151,6 +151,27 @@ fn main() {
                 Err(e) => println!("screen-test failed: {e}"),
             }
         }
+        Some("srclist") => {
+            let h1 = crate::hwinfo::Hwinfo::open(&crate::hwinfo::default_dll_path());
+            let mut rs1 = Vec::new();
+            if let Ok(h) = &h1 {
+                rs1 = h.scan();
+                for r in rs1.iter().filter(|r| r.kind == "fan") { println!("1: {} | [{}] = {}", r.dev, r.name, r.value); }
+            }
+            println!("--- second instance ---");
+            if let Ok(h2) = crate::hwinfo::Hwinfo::open(&crate::hwinfo::default_dll_path()) {
+                let rs2 = h2.scan();
+                for r in rs2.iter().filter(|r| r.kind == "fan") { println!("2: {} | [{}] = {}", r.dev, r.name, r.value); }
+                for r in rs2.iter().filter(|r| r.kind == "temp" && r.dev.contains("CPU")) { println!("2t: [{}] = {}", r.name, r.value); }
+            }
+            if let Ok(h) = &h1 {
+                let rs3 = h.scan();
+                println!("--- after second: first instance ---");
+                for r in rs3.iter().filter(|r| r.kind == "fan") { println!("3: {} | [{}] = {}", r.dev, r.name, r.value); }
+            }
+            println!("--- nets ---");
+            for n in crate::sensors::net_interfaces() { println!("[{}]", n); }
+        }
         Some("sensors") => {
             let mut s = sensors::Sensors::new();
             s.update();
