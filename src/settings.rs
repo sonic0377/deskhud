@@ -245,7 +245,7 @@ unsafe fn run_window() {
         180,
         120,
         430,
-        650,
+        615,
         0,
         0,
         hinst,
@@ -307,14 +307,9 @@ unsafe fn run_window() {
     fill_source_combo(cb_t, &st.cpu_temp, &cpu_temps);
     y += 32;
 
-    add(hwnd, "STATIC", "CPU风扇", 0, 12, y + 4, 100, 20, 0);
+    add(hwnd, "STATIC", "风扇显示", 0, 12, y + 4, 100, 20, 0);
     let cb_f = add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 116, y, 300, 260, IDC_COMBO_CPUFAN_SENSOR);
     fill_source_combo(cb_f, &st.cpu_fan, &cpu_fans);
-    y += 32;
-
-    add(hwnd, "STATIC", "水泵(CPU_OPT)", 0, 12, y + 4, 104, 20, 0);
-    let cb_p = add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 116, y, 300, 260, IDC_COMBO_PUMP);
-    fill_source_combo(cb_p, &st.cpu_pump, &cpu_fans);
     y += 32;
 
     add(hwnd, "STATIC", "硬盘(SMART)", 0, 12, y + 4, 100, 20, 0);
@@ -436,7 +431,7 @@ unsafe fn save_settings(hwnd: HWND) {
     // data-source selections
     let ct = combo_text(hwnd, IDC_COMBO_CPUTEMP_SENSOR);
     let cf = combo_text(hwnd, IDC_COMBO_CPUFAN_SENSOR);
-    let cp = combo_text(hwnd, IDC_COMBO_PUMP);
+    let cp = String::new(); // single fan dropdown now; no separate pump source
     let hd = SendMessageW(GetDlgItem(hwnd, IDC_COMBO_HDD as i32), CB_GETCURSEL_, 0, 0) as i64 - 1;
     let nt = combo_text(hwnd, IDC_COMBO_NET);
     let fah = SendMessageW(GetDlgItem(hwnd, IDC_CHK_FAH as i32), BM_GETCHECK_, 0, 0) != 0;
