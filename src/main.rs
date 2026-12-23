@@ -151,6 +151,11 @@ fn main() {
                 Err(e) => println!("screen-test failed: {e}"),
             }
         }
+        Some("preview") => {
+            let dir = args.get(2).cloned().unwrap_or_default();
+            let out = args.get(3).cloned().unwrap_or_else(|| "preview.ppm".to_string());
+            preview_theme(&dir, &out);
+        }
         Some("srclist") => {
             let h1 = crate::hwinfo::Hwinfo::open(&crate::hwinfo::default_dll_path());
             let mut rs1 = Vec::new();
@@ -323,4 +328,39 @@ fn screen_test(port: &str) -> Result<(), String> {
     dev.send_image(0, 0, w as u16, h as u16, &img)?;
     println!("wrote full frame in {:?}", t0.elapsed());
     Ok(())
+}
+
+fn preview_theme(dir: &str, out: &str) {
+    let p = std::path::Path::new(dir);
+    let th = match crate::theme::Theme::load(&p.join("theme.json")) {
+        Ok(t) => t,
+        Err(e) => {
+            println!("load error: {e}");
+            return;
+        }
+    };
+    let (w, h) = if th.is_lanscape { (480usize, 320usize) } else { (320usize, 480usize) };
+    let mut tr = match crate::gditext::TextRender::new(w, h) {
+        Ok(t) => t,
+        Err(e) => {
+            println!("text render error: {e}");
+            return;
+        }
+    };
+    let vals = crate::editor::fake_vals(&th);
+    match crate::render::render_theme(&th, p, &mut tr, &vals) {
+        Ok(c) => {
+            let mut buf: Vec<u8> = Vec::with_capacity(c.px.len() * 3 + 32);
+            buf.extend_from_slice(format!("P6\n{} {}\n255\n", c.w, c.h).as_bytes());
+            for v in &c.px {
+                let (r, g, b) = crate::render::un565(*v);
+                buf.push(r);
+                buf.push(g);
+                buf.push(b);
+            }
+            let _ = std::fs::write(out, buf);
+            println!("preview written: {} ({}x{})", out, c.w, c.h);
+        }
+        Err(e) => println!("render error: {e}"),
+    }
 }

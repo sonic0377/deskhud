@@ -293,7 +293,7 @@ unsafe fn run_window() {
     HWDN.store(0, Ordering::SeqCst);
 }
 
-fn fake_vals(th: &crate::theme::Theme) -> std::collections::HashMap<String, String> {
+pub fn fake_vals(th: &crate::theme::Theme) -> std::collections::HashMap<String, String> {
     let mut m = std::collections::HashMap::new();
     let defs: &[(&str, &str)] = &[
         ("GpuTemp", "45"),
@@ -318,6 +318,8 @@ fn fake_vals(th: &crate::theme::Theme) -> std::collections::HashMap<String, Stri
         ("InternetDown", "0.0"),
         ("Time", "12:34"),
         ("Date", "2026/1/1"),
+        ("Weather", "晴间多云 西北风1级 22℃"),
+        ("WaterPump", "----"),
     ];
     for (k, v) in defs {
         m.insert(k.to_string(), v.to_string());
