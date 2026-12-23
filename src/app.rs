@@ -35,8 +35,13 @@ pub fn build_values(s: &Sensors, cfg: &AppConfig) -> HashMap<String, String> {
     m.insert("HDDTemp".to_string(), s.hdd_temp.map(|v| format!("{:.0}", ft(v))).unwrap_or_else(|| "--".into()));
     m.insert("Volume".to_string(), format!("{:.0}", s.volume_pct));
     m.insert("VulomeLoad".to_string(), format!("{:.0}", s.volume_pct));
-    m.insert("InternetUp".to_string(), format!("{:.1}", s.net_up_bps / 1048576.0));
-    m.insert("InternetDown".to_string(), format!("{:.1}", s.net_down_bps / 1048576.0));
+    // speeds in MB/s; two decimals below 1 MB/s so idle upload traffic is visible
+    let spd = |bps: f64| -> String {
+        let v = bps / 1048576.0;
+        if v < 1.0 { format!("{:.2}", v) } else { format!("{:.1}", v) }
+    };
+    m.insert("InternetUp".to_string(), spd(s.net_up_bps));
+    m.insert("InternetDown".to_string(), spd(s.net_down_bps));
     let now = chrono::Local::now();
     m.insert("Time".to_string(), now.format("%H:%M").to_string());
     m.insert("Weather".to_string(), crate::weather::value());
