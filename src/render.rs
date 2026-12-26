@@ -290,7 +290,11 @@ fn draw_arch(c: &mut Canvas, a: &crate::theme::TArch, pct: f32) {
             }
             let rel = ((ang - start_per * 3.6) % 360.0 + 360.0) % 360.0;
             let p = (rel / 3.6).floor();
-            let col = if p < pct { front } else { back };
+            let sweep = if a.sweep_per > 0 { a.sweep_per as f32 } else { 100.0 };
+            if p > sweep {
+                continue;
+            }
+            let col = if p < pct * sweep / 100.0 { front } else { back };
             let tx = a.item.pos_x + (xx - ox);
             let ty = a.item.pos_y + (yy - oy);
             if tx >= 0 && ty >= 0 && (tx as usize) < c.w && (ty as usize) < c.h {

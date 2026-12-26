@@ -71,6 +71,8 @@ pub struct TBar {
 #[serde(rename_all = "camelCase", default)]
 pub struct TArch {
     pub start_per: i32,
+    /// arc sweep in percent of a full circle (default 0 = 100 = full ring)
+    pub sweep_per: i32,
     pub use_internal: bool,
     pub offset_x: i32,
     pub offset_y: i32,
