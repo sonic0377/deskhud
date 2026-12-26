@@ -263,9 +263,9 @@ unsafe fn run_window() {
     lab("高度", 122, y + 2, 36);
     add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 164, y, 60, 22, IDC_BARHEIGHT);
     add(hwnd, "BUTTON", "自适应色", BS_AUTOCHECKBOX_, 236, y + 2, 86, 22, IDC_BARAUTO);
-    add(hwnd, "BUTTON", "竖直", BS_AUTOCHECKBOX_, 326, y + 2, 66, 22, IDC_BARVERT);
     y += 28;
     add(hwnd, "BUTTON", "启用", BS_AUTOCHECKBOX_, 50, y, 80, 22, IDC_ENABLED);
+    add(hwnd, "BUTTON", "竖直条", BS_AUTOCHECKBOX_, 150, y, 80, 22, IDC_BARVERT);
     y += 30;
     add(hwnd, "BUTTON", "应用(写回)", BS_PUSHBUTTON_, 8, y, 100, 28, IDC_APPLY);
     add(hwnd, "BUTTON", "重新载入", BS_PUSHBUTTON_, 116, y, 90, 28, IDC_RELOAD);
