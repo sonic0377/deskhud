@@ -65,6 +65,10 @@ pub struct TBar {
     /// from the current background (solid fill + 1px frame), so it looks good on any theme.
     #[serde(default)]
     pub auto_color: bool,
+    /// Vertical bar: `length` is the pixel height, `height` the thickness;
+    /// filled bottom-up using frontColor on backColor (no textures needed).
+    #[serde(default)]
+    pub vertical: bool,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]

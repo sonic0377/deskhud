@@ -93,6 +93,7 @@ const IDC_IMPORT: usize = 343;
 const IDC_BARLEN: usize = 344;
 const IDC_BARHEIGHT: usize = 345;
 const IDC_BARAUTO: usize = 346;
+const IDC_BARVERT: usize = 347;
 
 const WM_COMMAND_: u32 = 0x0111;
 const WM_PAINT_: u32 = 0x000F;
@@ -262,6 +263,7 @@ unsafe fn run_window() {
     lab("高度", 122, y + 2, 36);
     add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 164, y, 60, 22, IDC_BARHEIGHT);
     add(hwnd, "BUTTON", "自适应色", BS_AUTOCHECKBOX_, 236, y + 2, 86, 22, IDC_BARAUTO);
+    add(hwnd, "BUTTON", "竖直", BS_AUTOCHECKBOX_, 326, y + 2, 66, 22, IDC_BARVERT);
     y += 28;
     add(hwnd, "BUTTON", "启用", BS_AUTOCHECKBOX_, 50, y, 80, 22, IDC_ENABLED);
     y += 30;
@@ -408,8 +410,9 @@ fn clamp_theme(th: &mut crate::theme::Theme) -> bool {
         }
     }
     for b in &mut th.bar_list {
-        let maxx = (cw - b.length.max(1)).max(0);
-        let maxy = (ch - b.height.max(1)).max(0);
+        let (bw, bh) = if b.vertical { (b.height, b.length) } else { (b.length, b.height) };
+        let maxx = (cw - bw.max(1)).max(0);
+        let maxy = (ch - bh.max(1)).max(0);
         let nx = b.item.pos_x.clamp(0, maxx);
         let ny = b.item.pos_y.clamp(0, maxy);
         if nx != b.item.pos_x || ny != b.item.pos_y {
@@ -1056,6 +1059,10 @@ unsafe fn fill_fields(hwnd: HWND, sel_idx: usize) {
         Sel::Bar(bi) => ctx.theme.bar_list[bi].auto_color,
         _ => false,
     };
+    let bar_vert = match sel {
+        Sel::Bar(bi) => ctx.theme.bar_list[bi].vertical,
+        _ => false,
+    };
     drop(g);
     match bar_dims {
         Some((bl, bh)) => {
@@ -1078,6 +1085,8 @@ unsafe fn fill_fields(hwnd: HWND, sel_idx: usize) {
     SendMessageW(chk, BM_SETCHECK_, if enabled { 1 } else { 0 }, 0);
     let chk_auto = GetDlgItem(hwnd, IDC_BARAUTO as i32);
     SendMessageW(chk_auto, BM_SETCHECK_, if bar_auto { 1 } else { 0 }, 0);
+    let chk_vert = GetDlgItem(hwnd, IDC_BARVERT as i32);
+    SendMessageW(chk_vert, BM_SETCHECK_, if bar_vert { 1 } else { 0 }, 0);
     let fcb2 = GetDlgItem(hwnd, IDC_FONTFAM as i32);
     SendMessageW(fcb2, CB_SETCURSEL_, fam_sel, 0);
 }
@@ -1145,6 +1154,7 @@ unsafe fn apply_fields(hwnd: HWND) {
     let chk = GetDlgItem(hwnd, IDC_ENABLED as i32);
     let enabled = SendMessageW(chk, BM_GETCHECK_, 0, 0) != 0;
     let auto_col = SendMessageW(GetDlgItem(hwnd, IDC_BARAUTO as i32), BM_GETCHECK_, 0, 0) != 0;
+    let vert_bar = SendMessageW(GetDlgItem(hwnd, IDC_BARVERT as i32), BM_GETCHECK_, 0, 0) != 0;
 
     {
         let mut g = STATE.lock().unwrap();
@@ -1182,6 +1192,7 @@ unsafe fn apply_fields(hwnd: HWND) {
                     b.height = bhgt;
                 }
                 b.auto_color = auto_col;
+                b.vertical = vert_bar;
                 if let Some(f) = &mut b.item.font {
                     f.size = size;
                     f.color = color;
@@ -1368,8 +1379,9 @@ unsafe fn continue_drag(hwnd: HWND, mx: i32, my: i32) {
                         match ctx.sels.get(idx).copied() {
                             Some(Sel::Bar(bi)) => {
                                 let b = &ctx.theme.bar_list[bi];
-                                maxx = (cw - b.length.max(1)).max(0);
-                                maxy = (ch - b.height.max(1)).max(0);
+                                let (bw, bh) = if b.vertical { (b.height, b.length) } else { (b.length, b.height) };
+                                maxx = (cw - bw.max(1)).max(0);
+                                maxy = (ch - bh.max(1)).max(0);
                             }
                             Some(Sel::Arch(ai)) => {
                                 let a = &ctx.theme.arch_list[ai];

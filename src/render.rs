@@ -194,7 +194,48 @@ fn draw_bar_auto(c: &mut Canvas, b: &crate::theme::TBar, cur_len: usize) {
 }
 
 /// Draw a StatuBar (barList item).
+/// Vertical level meter: track = backColor, filled bottom-up = frontColor.
+fn draw_bar_vertical(c: &mut Canvas, b: &crate::theme::TBar, pct: f32) {
+    let (w, len) = (b.height.max(0) as usize, b.length.max(0) as usize);
+    if w == 0 || len == 0 {
+        return;
+    }
+    let (x0, y0) = (b.item.pos_x, b.item.pos_y);
+    let track = rgb565(b.back_color[0], b.back_color[1], b.back_color[2]);
+    let fill = rgb565(b.front_color[0], b.front_color[1], b.front_color[2]);
+    let rows = ((pct.clamp(0.0, 100.0) / 100.0) * len as f32).round() as usize;
+    for j in 0..len {
+        let ty = y0 + j as i32;
+        if ty < 0 || ty >= c.h as i32 {
+            continue;
+        }
+        let filled = j >= len - rows;
+        for i in 0..w {
+            let tx = x0 + i as i32;
+            if tx < 0 || tx >= c.w as i32 {
+                continue;
+            }
+            if filled {
+                c.px[ty as usize * c.w + tx as usize] = fill;
+            } else if b.back_color[3] > 0 {
+                c.px[ty as usize * c.w + tx as usize] = track;
+            }
+        }
+    }
+}
+
 fn draw_bar(c: &mut Canvas, b: &crate::theme::TBar, value: &str, tr: &mut TextRender, dynamic_cur: Option<i32>) {
+    if b.vertical {
+        let pct = value.trim().parse::<f32>().unwrap_or(0.0);
+        draw_bar_vertical(c, b, pct);
+        if let Some(f) = &b.item.font {
+            let t = value.trim_end();
+            if !t.is_empty() {
+                tr.draw_text(t, f, b.item.pos_x, b.item.pos_y, f.family.as_deref());
+            }
+        }
+        return;
+    }
     if !b.item.enabled {
         return;
     }
