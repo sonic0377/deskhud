@@ -1087,6 +1087,11 @@ unsafe fn fill_fields(hwnd: HWND, sel_idx: usize) {
     SendMessageW(chk_auto, BM_SETCHECK_, if bar_auto { 1 } else { 0 }, 0);
     let chk_vert = GetDlgItem(hwnd, IDC_BARVERT as i32);
     SendMessageW(chk_vert, BM_SETCHECK_, if bar_vert { 1 } else { 0 }, 0);
+    // bar-only controls: enable only while a bar is selected
+    let is_bar = if bar_dims.is_some() { 1 } else { 0 };
+    for id in [IDC_BARLEN, IDC_BARHEIGHT, IDC_BARAUTO, IDC_BARVERT] {
+        EnableWindow(GetDlgItem(hwnd, id as i32), is_bar);
+    }
     let fcb2 = GetDlgItem(hwnd, IDC_FONTFAM as i32);
     SendMessageW(fcb2, CB_SETCURSEL_, fam_sel, 0);
 }
