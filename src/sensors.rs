@@ -318,13 +318,17 @@ impl Sensors {
             }
         }
 
-        // master volume (winmm)
-        unsafe {
-            let mut v = 0u32;
-            if waveOutGetVolume(std::ptr::null_mut(), &mut v) == 0 {
-                let l = (v & 0xFFFF) as f32;
-                let r = (v >> 16) as f32;
-                self.volume_pct = ((l + r) / 2.0) / 65535.0 * 100.0;
+        // master volume: Core Audio (tracks the Windows volume slider), else legacy winmm
+        if let Some(v) = master_volume_pct() {
+            self.volume_pct = v;
+        } else {
+            unsafe {
+                let mut v = 0u32;
+                if waveOutGetVolume(std::ptr::null_mut(), &mut v) == 0 {
+                    let l = (v & 0xFFFF) as f32;
+                    let r = (v >> 16) as f32;
+                    self.volume_pct = ((l + r) / 2.0) / 65535.0 * 100.0;
+                }
             }
         }
 
@@ -599,6 +603,110 @@ fn vram_dedicated_usage_bytes() -> Option<f64> {
 
 /// Real (boost-aware) CPU frequency in MHz from the Windows performance counters:
 /// Actual = Processor Frequency (nominal) x "% Processor Performance" / 100.
+
+// ---- Core Audio master volume (default render endpoint) ----
+#[repr(C)]
+struct ComBase {
+    qi: usize,
+    addref: usize,
+    release: usize,
+}
+
+#[repr(C)]
+struct ImmDeviceEnumeratorVtbl {
+    base: ComBase,
+    enum_audio_endpoints: usize,
+    get_default_audio_endpoint:
+        unsafe extern "system" fn(*mut std::ffi::c_void, u32, u32, *mut *mut std::ffi::c_void) -> i32,
+    get_device: usize,
+    register_notify: usize,
+    unregister_notify: usize,
+}
+
+#[repr(C)]
+struct ImmDeviceVtbl {
+    base: ComBase,
+    activate: unsafe extern "system" fn(
+        *mut std::ffi::c_void,
+        *const windows_sys::core::GUID,
+        u32,
+        *mut std::ffi::c_void,
+        *mut *mut std::ffi::c_void,
+    ) -> i32,
+    open_property_store: usize,
+    get_id: usize,
+    get_state: usize,
+}
+
+#[repr(C)]
+struct AudioEndpointVolumeVtbl {
+    base: ComBase,
+    register_control_change_notify: usize,
+    unregister_control_change_notify: usize,
+    get_channel_count: usize,
+    set_master_volume_level: usize,
+    set_master_volume_level_scalar: usize,
+    get_master_volume_level: usize,
+    get_master_volume_level_scalar:
+        unsafe extern "system" fn(*mut std::ffi::c_void, *mut f32) -> i32,
+}
+
+/// Master volume of the default playback device, 0..100 (WASAPI / Core Audio).
+fn master_volume_pct() -> Option<f32> {
+    use windows_sys::core::GUID;
+    use windows_sys::Win32::Media::Audio::MMDeviceEnumerator;
+    use windows_sys::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+
+    const IID_IMMDEVICEENUMERATOR: GUID = GUID::from_u128(0xa95664d2_9614_4f35_a746_de8db63617e6);
+    const IID_IAUDIOENDPOINTVOLUME: GUID = GUID::from_u128(0x5cdf2c82_841e_4546_9722_0cf74078229a);
+    const E_RENDER: u32 = 0;
+    const E_CONSOLE: u32 = 0;
+
+    unsafe {
+        let _ = CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32);
+
+        let mut enumerator: *mut std::ffi::c_void = std::ptr::null_mut();
+        let hr = CoCreateInstance(
+            &MMDeviceEnumerator,
+            std::ptr::null_mut(),
+            CLSCTX_ALL,
+            &IID_IMMDEVICEENUMERATOR,
+            &mut enumerator,
+        );
+        if hr < 0 || enumerator.is_null() {
+            return None;
+        }
+
+        let enum_vtbl = *(enumerator as *const *const ImmDeviceEnumeratorVtbl);
+        let mut device: *mut std::ffi::c_void = std::ptr::null_mut();
+        let hr = ((*enum_vtbl).get_default_audio_endpoint)(enumerator, E_RENDER, E_CONSOLE, &mut device);
+        if hr < 0 || device.is_null() {
+            return None;
+        }
+
+        let dev_vtbl = *(device as *const *const ImmDeviceVtbl);
+        let mut endpoint: *mut std::ffi::c_void = std::ptr::null_mut();
+        let hr = ((*dev_vtbl).activate)(
+            device,
+            &IID_IAUDIOENDPOINTVOLUME,
+            CLSCTX_ALL,
+            std::ptr::null_mut(),
+            &mut endpoint,
+        );
+        if hr < 0 || endpoint.is_null() {
+            return None;
+        }
+
+        let vol_vtbl = *(endpoint as *const *const AudioEndpointVolumeVtbl);
+        let mut scalar: f32 = 0.0;
+        let hr = ((*vol_vtbl).get_master_volume_level_scalar)(endpoint, &mut scalar);
+        if hr < 0 {
+            return None;
+        }
+        Some((scalar * 100.0).clamp(0.0, 100.0))
+    }
+}
+
 fn cpu_perf_freq_mhz() -> Option<f32> {
     use windows_sys::Win32::System::Performance::{
         PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterValue,
