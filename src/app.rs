@@ -63,11 +63,11 @@ pub fn build_values(s: &Sensors, cfg: &AppConfig) -> HashMap<String, String> {
         "Time".to_string(),
         if cfg.time_12h { now.format("%I:%M").to_string() } else { now.format("%H:%M").to_string() },
     );
-    let wd = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][now.weekday().num_days_from_monday() as usize];
-    m.insert("Weekday".to_string(), wd.to_string());
+    let wd_name = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][now.weekday().num_days_from_monday() as usize];
+    m.insert("Weekday".to_string(), wd_name.to_string());
     m.insert("Weather".to_string(), crate::weather::value());
     m.insert("WeatherIcon".to_string(), crate::weather::code().to_string());
-    m.insert("Date".to_string(), format!("{}/{}/{}", now.year(), now.month(), now.day()));
+    m.insert("Date".to_string(), format!("{}/{}/{} {}", now.year(), now.month(), now.day(), wd_name));
     let _ = cfg;
     m
 }
