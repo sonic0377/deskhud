@@ -373,8 +373,8 @@ unsafe fn run_window() {
     add(hwnd, "BUTTON", "水平分布", BS_PUSHBUTTON_, 8, y, 70, 24, IDC_DIST);
     add(hwnd, "BUTTON", "垂直分布", BS_PUSHBUTTON_, 82, y, 70, 24, IDC_DIST + 1);
     y += 30;
-    add(hwnd, "STATIC", "校验：OK", 0, 8, y, 320, 44, IDC_VALID);
-    y += 50;
+    add(hwnd, "STATIC", "校验：OK", 0, 8, y, 320, 26, IDC_VALID);
+    y += 40;
     add(hwnd, "BUTTON", "应用(写回)", BS_PUSHBUTTON_, 8, y, 150, 28, IDC_APPLY);
     add(hwnd, "BUTTON", "重新载入", BS_PUSHBUTTON_, 168, y, 150, 28, IDC_RELOAD);
 
@@ -615,7 +615,7 @@ unsafe fn load_theme(hwnd: HWND, idx: usize) {
         let ctx = g.as_ref().unwrap();
         if ctx.theme.is_lanscape { (480i32, 320i32) } else { (320i32, 480i32) }
     };
-    SetWindowPos(hwnd, 0, 0, 0, 340 + cw + 30, (30 + ch + 190).max(960), SWP_NOMOVE | SWP_NOZORDER);
+    SetWindowPos(hwnd, 0, 0, 0, 340 + cw + 30, (30 + ch + 190).max(1000), SWP_NOMOVE | SWP_NOZORDER);
     refresh_list(hwnd, 0);
     render_preview(hwnd);
     show_validation(hwnd);
