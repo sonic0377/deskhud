@@ -182,9 +182,30 @@ impl App {
     pub fn run_forever(&mut self) -> ! {
         let mut prev: Option<Canvas> = None;
         let mut halted = false;
+        let mut halted_at: Option<std::time::Instant> = None;
         loop {
             if halted {
-                std::thread::sleep(std::time::Duration::from_millis(500));
+                // WM_QUERYENDSESSION can arrive without the session actually ending
+                // (another app blocks shutdown, screen lock quirks, ...). If no
+                // WM_ENDSESSION follows within a few seconds, restore the screen.
+                if let Some(t) = halted_at {
+                    if t.elapsed() >= std::time::Duration::from_secs(6) && !crate::tray::session_ending() {
+                        if let Err(e) = self.reload() {
+                            eprintln!("resume after query-endsession: {e}");
+                        }
+                        prev = None;
+                        halted = false;
+                        halted_at = None;
+                        if let Some(lg) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("off_log.txt"))) {
+                            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(lg) {
+                                use std::io::Write;
+                                let _ = writeln!(f, "resumed (no WM_ENDSESSION)");
+                            }
+                        }
+                        continue;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
                 continue;
             }
             if crate::tray::take_off_request() {
@@ -201,6 +222,7 @@ impl App {
                 }
                 crate::tray::off_done();
                 halted = true;
+                halted_at = Some(std::time::Instant::now());
                 continue;
             }
             if crate::settings::take_reload() {

@@ -17,6 +17,12 @@ const ID_SIM: u32 = 1004;
 static CONFIG_PATH: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 static REQ_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static OFF_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SESSION_ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True after WM_ENDSESSION (the session really is ending, don't restore the screen).
+pub fn session_ending() -> bool {
+    SESSION_ENDING.load(std::sync::atomic::Ordering::SeqCst)
+}
 
 /// True once if Windows asked us to end the session (power off / restart).
 pub fn take_off_request() -> bool {
@@ -133,6 +139,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             1 // allow session end
+        }
+        WM_ENDSESSION => {
+            SESSION_ENDING.store(true, std::sync::atomic::Ordering::SeqCst);
+            0
         }
         WM_DESTROY => {
             PostQuitMessage(0);
