@@ -50,6 +50,9 @@ const IDC_COMBO_HDD: usize = 112;
 const IDC_COMBO_NET: usize = 113;
 const IDC_CHK_FAH: usize = 114;
 const IDC_CHK_NOREAD: usize = 115;
+const IDC_COMBO_NETUNIT: usize = 121;
+const IDC_CHK_12H: usize = 122;
+const IDC_COMBO_FANCASE: usize = 123; // 123..126 = SYS #1..#4
 const CB_GETLBTEXT_: u32 = 0x0148;
 
 const WM_APP_: u32 = 0x8000;
@@ -104,6 +107,9 @@ struct SettingsState {
     netcard: String,
     fah: bool,
     noread: bool,
+    net_unit: String,
+    time_12h: bool,
+    fan_cases: Vec<String>,
 }
 
 fn load_state() -> SettingsState {
@@ -141,6 +147,13 @@ fn load_state() -> SettingsState {
         netcard: cfg.get("netcardName").and_then(|v| v.as_str()).unwrap_or("").to_string(),
         fah: cfg.get("fahTemp").and_then(|v| v.as_bool()).unwrap_or(false),
         noread: cfg.get("isUnReadHardDisk").and_then(|v| v.as_bool()).unwrap_or(false),
+        net_unit: cfg.get("netUnitMode").and_then(|v| v.as_str()).unwrap_or("bytes").to_string(),
+        time_12h: cfg.get("time12h").and_then(|v| v.as_bool()).unwrap_or(false),
+        fan_cases: cfg
+            .get("fanCaseSensorSubNames")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default(),
     }
 }
 
@@ -180,8 +193,8 @@ fn sensor_lists() -> (Vec<String>, Vec<String>, Vec<String>) {
             if r.kind == "temp" && r.dev.contains("CPU") && !temps.contains(&r.name.clone()) {
                 temps.push(r.name.clone());
             }
-            if r.kind == "fan" && !r.dev.contains("GPU") && !fans.contains(&r.name.clone()) {
-                fans.push(r.name.clone());
+            if r.kind == "fan" && !r.dev.contains("GPU") && !fans.iter().any(|f: &String| f.starts_with(&format!("{}\u{2009}", r.name))) {
+                fans.push(format!("{}\u{2009}·\u{2009}{:.0} RPM", r.name, r.value));
             }
             if r.kind == "temp" && r.name == "Drive Temperature" && !drives.contains(&r.dev.clone()) {
                 drives.push(r.dev.clone());
@@ -199,7 +212,8 @@ unsafe fn fill_source_combo(cb: HWND, cur: &str, items: &[String]) -> usize {
     for (i, it) in items.iter().enumerate() {
         let w = wide(it);
         SendMessageW(cb, CB_ADDSTRING_, 0, w.as_ptr() as isize);
-        if !cur.is_empty() && it == cur {
+        let plain = it.split('\u{2009}').next().unwrap_or(it);
+        if !cur.is_empty() && plain == cur {
             sel = i + 1;
         }
     }
@@ -216,7 +230,8 @@ unsafe fn combo_text(hwnd: HWND, id: usize) -> String {
     }
     let mut buf = [0u16; 512];
     let n = SendMessageW(cb, CB_GETLBTEXT_, i as usize, buf.as_mut_ptr() as isize);
-    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    let t = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+    t.split('\u{2009}').next().unwrap_or("").to_string()
 }
 
 unsafe fn run_window() {
@@ -243,9 +258,9 @@ unsafe fn run_window() {
         title.as_ptr(),
         WS_CAPTION_ | WS_SYSMENU_ | WS_MINIMIZEBOX_,
         180,
-        120,
+        100,
         430,
-        615,
+        700,
         0,
         0,
         hinst,
@@ -312,6 +327,20 @@ unsafe fn run_window() {
     fill_source_combo(cb_f, &st.cpu_fan, &cpu_fans);
     y += 32;
 
+    add(hwnd, "STATIC", "水泵 (CPU OPT)", 0, 12, y + 4, 100, 20, 0);
+    let cb_p = add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 116, y, 300, 260, IDC_COMBO_PUMP);
+    fill_source_combo(cb_p, &st.cpu_pump, &cpu_fans);
+    y += 32;
+
+    for i in 0..4 {
+        let lbl = format!("机箱风扇 SYS #{}", i + 1);
+        add(hwnd, "STATIC", &lbl, 0, 12, y + 4, 100, 20, 0);
+        let cur = st.fan_cases.get(i).cloned().unwrap_or_default();
+        let cbx = add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 116, y, 300, 260, IDC_COMBO_FANCASE + i);
+        fill_source_combo(cbx, &cur, &cpu_fans);
+        y += 32;
+    }
+
     add(hwnd, "STATIC", "硬盘(SMART)", 0, 12, y + 4, 100, 20, 0);
     let cb_d = add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 116, y, 300, 260, IDC_COMBO_HDD);
     {
@@ -332,6 +361,16 @@ unsafe fn run_window() {
     fill_source_combo(cb_n, &st.netcard, &nets);
     y += 36;
 
+    add(hwnd, "STATIC", "网速单位", 0, 12, y + 4, 70, 20, 0);
+    let cb_u = add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_, 92, y, 130, 120, IDC_COMBO_NETUNIT);
+    for s_ in ["KiB/s (字节)", "Kb/s (比特)"] {
+        let ws = wide(s_);
+        SendMessageW(cb_u, CB_ADDSTRING_, 0, ws.as_ptr() as isize);
+    }
+    SendMessageW(cb_u, CB_SETCURSEL_, if st.net_unit == "bits" { 1 } else { 0 }, 0);
+    add(hwnd, "BUTTON", "12小时制", BS_AUTOCHECKBOX_, 240, y, 100, 22, IDC_CHK_12H);
+    SendMessageW(FindWindowChild(hwnd, IDC_CHK_12H), BM_SETCHECK_, if st.time_12h { 1 } else { 0 }, 0);
+    y += 32;
     add(hwnd, "BUTTON", "华氏度", BS_AUTOCHECKBOX_, 12, y, 90, 22, IDC_CHK_FAH);
     SendMessageW(FindWindowChild(hwnd, IDC_CHK_FAH), BM_SETCHECK_, if st.fah { 1 } else { 0 }, 0);
     add(hwnd, "BUTTON", "禁止读盘", BS_AUTOCHECKBOX_, 130, y, 110, 22, IDC_CHK_NOREAD);
@@ -431,7 +470,13 @@ unsafe fn save_settings(hwnd: HWND) {
     // data-source selections
     let ct = combo_text(hwnd, IDC_COMBO_CPUTEMP_SENSOR);
     let cf = combo_text(hwnd, IDC_COMBO_CPUFAN_SENSOR);
-    let cp = String::new(); // single fan dropdown now; no separate pump source
+    let cp = combo_text(hwnd, IDC_COMBO_PUMP);
+    let mut case_names: Vec<String> = Vec::new();
+    for i in 0..4 {
+        case_names.push(combo_text(hwnd, IDC_COMBO_FANCASE + i));
+    }
+    let net_unit = if SendMessageW(GetDlgItem(hwnd, IDC_COMBO_NETUNIT as i32), CB_GETCURSEL_, 0, 0) == 1 { "bits" } else { "bytes" };
+    let time_12h = SendMessageW(GetDlgItem(hwnd, IDC_CHK_12H as i32), BM_GETCHECK_, 0, 0) != 0;
     let hd = SendMessageW(GetDlgItem(hwnd, IDC_COMBO_HDD as i32), CB_GETCURSEL_, 0, 0) as i64 - 1;
     let nt = combo_text(hwnd, IDC_COMBO_NET);
     let fah = SendMessageW(GetDlgItem(hwnd, IDC_CHK_FAH as i32), BM_GETCHECK_, 0, 0) != 0;
@@ -443,6 +488,9 @@ unsafe fn save_settings(hwnd: HWND) {
     cfg["netcardName"] = serde_json::json!(nt);
     cfg["fahTemp"] = serde_json::json!(fah);
     cfg["isUnReadHardDisk"] = serde_json::json!(noread);
+    cfg["netUnitMode"] = serde_json::json!(net_unit);
+    cfg["time12h"] = serde_json::json!(time_12h);
+    cfg["fanCaseSensorSubNames"] = serde_json::json!(case_names);
     // keep netcardIndex in sync (index into net_interfaces order, -1 when auto)
     let nets = crate::sensors::net_interfaces();
     cfg["netcardIndex"] = serde_json::json!(if nt.is_empty() { -1 } else { nets.iter().position(|n| *n == nt).map(|i| i as i64).unwrap_or(-1) });

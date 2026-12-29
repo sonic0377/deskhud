@@ -33,6 +33,12 @@ pub struct AppConfig {
     pub port: String,
     pub weather_lat: f64,
     pub weather_lon: f64,
+    /// "bytes" (KiB/MiB) or "bits" (Kb/Mb) network rate display.
+    pub net_unit_mode: String,
+    /// 12-hour clock display ("3:04") instead of 24-hour ("15:04").
+    pub time_12h: bool,
+    /// Extra motherboard fan sensors mapped to SYS #1..#N.
+    pub fan_case_sensor_sub_names: Vec<String>,
 }
 
 impl AppConfig {

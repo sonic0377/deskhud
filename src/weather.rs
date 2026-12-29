@@ -1,6 +1,7 @@
 //! Weather via Open-Meteo (no API key). Fetches every 30 minutes in a background thread and
 //! formats the text like the original: "  晴  北风3级  25℃".
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -67,6 +68,13 @@ pub fn set_location(lat: f64, lon: f64) {
 }
 
 static TEXT: Mutex<String> = Mutex::new(String::new());
+static CODE: AtomicI64 = AtomicI64::new(0);
+
+/// Last fetched WMO weather code (0 = clear, 2 = partly cloudy, 3 = overcast, 45/48 fog,
+/// 51..57 drizzle, 61..67/80..82 rain, 71..77/85/86 snow, 95..99 thunder).
+pub fn code() -> i64 {
+    CODE.load(Ordering::Relaxed)
+}
 
 pub fn value() -> String {
     TEXT.lock().unwrap().clone()
@@ -162,6 +170,7 @@ fn fetch() -> Result<String, String> {
     let cur = &v["current"];
     let temp = cur["temperature_2m"].as_f64().ok_or("no temperature_2m")?;
     let code = cur["weather_code"].as_i64().unwrap_or(0);
+    CODE.store(code, Ordering::Relaxed);
     let ws = cur["wind_speed_10m"].as_f64().unwrap_or(0.0);
     let wd = cur["wind_direction_10m"].as_f64().unwrap_or(0.0);
     let desc = wmo_text(code);

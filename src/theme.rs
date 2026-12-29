@@ -33,6 +33,22 @@ pub struct ItemProps {
     pub flash_data_offset: i32,
     pub interval_all: i32,
     pub font: Option<FontCfg>,
+    /// Optional value mapping for bars/rings: raw sensor value -> 0..100 rate.
+    /// Legacy themes (max <= min) behave as 0..100.
+    pub min_value: f32,
+    pub max_value: f32,
+    pub invert: bool,
+}
+
+impl ItemProps {
+    /// Map a raw numeric value through min/max/invert to a 0..100 percentage.
+    pub fn rate_pct(&self, raw: f32) -> f32 {
+        let lo = self.min_value;
+        let hi = if self.max_value > lo { self.max_value } else { 100.0 };
+        let r = ((raw - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let r = if self.invert { 1.0 - r } else { r };
+        r * 100.0
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -69,6 +85,18 @@ pub struct TBar {
     /// filled bottom-up using frontColor on backColor (no textures needed).
     #[serde(default)]
     pub vertical: bool,
+    /// Rounded corners (vertical / autoColor bars), 0 = square.
+    #[serde(default)]
+    pub corner_radius: i32,
+    /// Frame thickness in pixels; 0 = default (1px).
+    #[serde(default)]
+    pub border_width: i32,
+    /// Filled knob dot diameter at the fill head (vertical bars), 0 = none.
+    #[serde(default)]
+    pub knob_size: i32,
+    /// Second colour for a linear gradient along the fill direction (RGB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grad_to: Option<[u8; 4]>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -93,6 +121,20 @@ pub struct TArch {
     pub cur_flash_pos: i32,
     #[serde(flatten)]
     pub item: ItemProps,
+    /// Round caps at both arc ends.
+    #[serde(default)]
+    pub round_caps: bool,
+    /// Thin outline at the inner/outer edge of the ring.
+    #[serde(default)]
+    pub border: bool,
+    /// Dashed ring: segment length and gap length in degrees (0 = solid).
+    #[serde(default)]
+    pub seg_deg: i32,
+    #[serde(default)]
+    pub seg_gap_deg: i32,
+    /// Second colour for a gradient along the sweep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grad_to: Option<[u8; 4]>,
 }
 
 

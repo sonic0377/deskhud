@@ -88,6 +88,8 @@ pub struct Sensors {
     pub cpu_power: Option<f32>,
     pub cpu_fan: Option<f32>,
     pub cpu_pump: Option<f32>,
+    pub fan_cases: Vec<f32>,
+    fan_case_want: Vec<String>,
     pub hdd_temp: Option<f32>,
     pub volume_pct: f32,
     pub hdd_load: f32,
@@ -131,6 +133,8 @@ impl Sensors {
             cpu_power: None,
             cpu_fan: None,
             cpu_pump: None,
+            fan_cases: Vec::new(),
+            fan_case_want: Vec::new(),
             hdd_temp: None,
             volume_pct: 0.0,
             hdd_load: 0.0,
@@ -156,6 +160,12 @@ impl Sensors {
         self.cpu_temp_sensor = cfg.cpu_temp_sensor_sub_name.trim().to_string();
         self.cpu_fan_sensor = cfg.cpu_fan_sensor_sub_name.trim().to_string();
         self.cpu_pump_sensor = cfg.cpu_pump_sensor_sub_name.trim().to_string();
+        self.fan_case_want = cfg
+            .fan_case_sensor_sub_names
+            .iter()
+            .map(|v| v.trim().to_string())
+            .take(4)
+            .collect();
         let old_hdd = self.hdd_index;
         self.hdd_index = cfg.hdd_index;
         self.skip_disk = cfg.is_un_read_hard_disk;
@@ -288,6 +298,23 @@ impl Sensors {
                     .collect();
                 let idx = if self.hdd_index >= 0 { self.hdd_index as usize } else { 0 };
                 self.hdd_temp = cands.get(idx).map(|r| r.value as f32);
+            }
+            {
+                let mut v: Vec<f32> = Vec::with_capacity(self.fan_case_want.len());
+                for w in &self.fan_case_want {
+                    if w.is_empty() {
+                        v.push(f32::NAN);
+                        continue;
+                    }
+                    let val = rs
+                        .iter()
+                        .find(|r| r.kind == "fan" && r.name == *w && !r.dev.contains("GPU"))
+                        .or_else(|| rs.iter().find(|r| r.kind == "fan" && r.name == *w))
+                        .map(|r| r.value as f32)
+                        .unwrap_or(f32::NAN);
+                    v.push(val);
+                }
+                self.fan_cases = v;
             }
             gpu_sdk = gpu_from_readings(&rs);
         }

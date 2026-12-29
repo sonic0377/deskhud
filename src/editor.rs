@@ -9,8 +9,8 @@ use std::sync::Mutex;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, ReleaseCapture, SetCapture, SetFocus};
-use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OPENFILENAMEW};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetKeyState, ReleaseCapture, SetCapture, SetFocus};
+use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, GetSaveFileNameW, OPENFILENAMEW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 static HWDN: AtomicIsize = AtomicIsize::new(0);
@@ -38,10 +38,27 @@ struct Ctx {
     oy: i32,
     preview: Vec<u32>,
     selected: Option<usize>,
+    multi: Vec<usize>,
     dragging: bool,
     drag_sel: Option<usize>,
     drag_dx: i32,
     drag_dy: i32,
+    drag_origin: Vec<(Sel, i32, i32)>,
+    guides: (Option<i32>, Option<i32>),
+    undo: Vec<crate::theme::Theme>,
+    redo: Vec<crate::theme::Theme>,
+    clip: Option<Clip>,
+    live: Option<LiveSensor>,
+}
+
+struct LiveSensor(Option<crate::sensors::Sensors>);
+unsafe impl Send for LiveSensor {}
+
+#[derive(Clone)]
+enum Clip {
+    Item(crate::theme::ItemProps),
+    Bar(crate::theme::TBar),
+    Arch(crate::theme::TArch),
 }
 
 const WS_CHILD_: u32 = 0x4000_0000;
@@ -94,6 +111,33 @@ const IDC_BARLEN: usize = 344;
 const IDC_BARHEIGHT: usize = 345;
 const IDC_BARAUTO: usize = 346;
 const IDC_BARVERT: usize = 347;
+const IDC_BARCORNER: usize = 348;
+const IDC_BARBORDER: usize = 349;
+const IDC_BARKNOB: usize = 350;
+const IDC_GRAD: usize = 351;
+const IDC_ARCHCAPS: usize = 352;
+const IDC_ARCHBORDER: usize = 353;
+const IDC_ARCHSEG: usize = 354;
+const IDC_ARCHGAP: usize = 355;
+const IDC_MIN: usize = 356;
+const IDC_MAX: usize = 357;
+const IDC_INV: usize = 358;
+const IDC_VALID: usize = 360;
+const IDC_UNDO: usize = 361;
+const IDC_REDO: usize = 362;
+const IDC_COPY: usize = 363;
+const IDC_PASTE: usize = 364;
+const IDC_DUP: usize = 365;
+const IDC_DEL: usize = 366;
+const IDC_EXPORTZIP: usize = 390;
+const IDC_IMPORTZIP: usize = 391;
+const IDC_ALIGN: usize = 370; // 370..375 = left, hcenter, right, top, vcenter, bottom
+const IDC_DIST: usize = 380; // 380 h, 381 v
+const WM_TIMER_: u32 = 0x0113;
+const WM_KEYDOWN_: u32 = 0x0100;
+const LB_EXTENDEDSEL_: u32 = 0x0008;
+const LB_GETSELCOUNT_: u32 = 0x0190;
+const LB_GETSELITEMS_: u32 = 0x0191;
 
 const WM_COMMAND_: u32 = 0x0111;
 const WM_PAINT_: u32 = 0x000F;
@@ -106,6 +150,8 @@ const WM_LBUTTONUP_: u32 = 0x0202;
 const SENSOR_NAMES: &[&str] = &[
     "GpuPower", "GpuFreq", "GpuTemp", "GpuHotspot", "GpuMemTemp", "GpuLoad", "GpuFan", "GpuRam", "GpuRamLoad", "CpuTemp",
     "CpuLoad", "CpuFreq", "CpuFan", "CpuPower", "RamLoad", "RamValue", "HDDLoad", "HDDTemp",
+    "CpuPump", "FanCase1", "FanCase2", "FanCase3", "FanCase4", "Weekday",
+    "WeatherIcon", "WeatherIconMono", "WeatherIconLine",
     "Volume", "VulomeLoad", "InternetUp", "InternetDown", "Time", "Date", "userDefine1",
     "userDefine2", "userDefine3", "userDefine4", "userDefine5", "userDefine6", "userDefine7",
     "userDefine8", "userDefine9", "userDefine10", "userDefine11", "userDefine12", "userDefine13",
@@ -230,7 +276,7 @@ unsafe fn run_window() {
 
     add(hwnd, "STATIC", "主题", 0, 8, 10, 40, 20, 0);
     let cb = add(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST_ | WS_VSCROLL_, 55, 8, 270, 300, IDC_THEME);
-    add(hwnd, "LISTBOX", "", LBS_NOTIFY_ | WS_VSCROLL_ | WS_BORDER_ | WS_TABSTOP_, 8, 40, 320, 280, IDC_LIST);
+    add(hwnd, "LISTBOX", "", LBS_NOTIFY_ | LB_EXTENDEDSEL_ | WS_VSCROLL_ | WS_BORDER_ | WS_TABSTOP_, 8, 40, 320, 280, IDC_LIST);
 
     let mut y = 328;
     let lab = |t: &str, x: i32, y: i32, w: i32| {
@@ -284,8 +330,59 @@ unsafe fn run_window() {
     add(hwnd, "BUTTON", "删除主题…", BS_PUSHBUTTON_, 232, y, 98, 26, IDC_DELTHEME);
     y += 34;
     add(hwnd, "BUTTON", "导入原版主题(.data)…", BS_PUSHBUTTON_, 8, y, 150, 26, IDC_IMPORT);
+    y += 32;
+    add(hwnd, "BUTTON", "导出主题包(.zip)…", BS_PUSHBUTTON_, 8, y, 156, 26, IDC_EXPORTZIP);
+    add(hwnd, "BUTTON", "导入主题包(.zip)…", BS_PUSHBUTTON_, 172, y, 156, 26, IDC_IMPORTZIP);
+    y += 32;
+    // bar / ring styling
+    lab("圆角", 8, y + 2, 36);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 50, y, 60, 22, IDC_BARCORNER);
+    lab("边宽", 122, y + 2, 36);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 164, y, 60, 22, IDC_BARBORDER);
+    lab("旋钮", 238, y + 2, 36);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 280, y, 54, 22, IDC_BARKNOB);
+    y += 28;
+    lab("渐变色", 8, y + 2, 50);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 60, y, 86, 22, IDC_GRAD);
+    add(hwnd, "BUTTON", "圆帽", BS_AUTOCHECKBOX_, 158, y, 62, 22, IDC_ARCHCAPS);
+    add(hwnd, "BUTTON", "描边", BS_AUTOCHECKBOX_, 226, y, 62, 22, IDC_ARCHBORDER);
+    y += 28;
+    lab("分段°", 8, y + 2, 44);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 58, y, 50, 22, IDC_ARCHSEG);
+    lab("间隔°", 116, y + 2, 44);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 166, y, 50, 22, IDC_ARCHGAP);
+    y += 28;
+    lab("最小", 8, y + 2, 36);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 50, y, 60, 22, IDC_MIN);
+    lab("最大", 122, y + 2, 36);
+    add(hwnd, "EDIT", "", ES_AUTOHSCROLL_ | WS_BORDER_, 164, y, 60, 22, IDC_MAX);
+    add(hwnd, "BUTTON", "反向", BS_AUTOCHECKBOX_, 238, y, 70, 22, IDC_INV);
+    y += 30;
+    add(hwnd, "BUTTON", "撤销", BS_PUSHBUTTON_, 8, y, 48, 24, IDC_UNDO);
+    add(hwnd, "BUTTON", "重做", BS_PUSHBUTTON_, 60, y, 48, 24, IDC_REDO);
+    add(hwnd, "BUTTON", "复制", BS_PUSHBUTTON_, 112, y, 48, 24, IDC_COPY);
+    add(hwnd, "BUTTON", "粘贴", BS_PUSHBUTTON_, 164, y, 48, 24, IDC_PASTE);
+    add(hwnd, "BUTTON", "再制", BS_PUSHBUTTON_, 216, y, 48, 24, IDC_DUP);
+    add(hwnd, "BUTTON", "删除", BS_PUSHBUTTON_, 268, y, 48, 24, IDC_DEL);
+    y += 28;
+    add(hwnd, "BUTTON", "左对齐", BS_PUSHBUTTON_, 8, y, 52, 24, IDC_ALIGN);
+    add(hwnd, "BUTTON", "水平居中", BS_PUSHBUTTON_, 62, y, 56, 24, IDC_ALIGN + 1);
+    add(hwnd, "BUTTON", "右对齐", BS_PUSHBUTTON_, 120, y, 52, 24, IDC_ALIGN + 2);
+    add(hwnd, "BUTTON", "上对齐", BS_PUSHBUTTON_, 174, y, 52, 24, IDC_ALIGN + 3);
+    add(hwnd, "BUTTON", "垂直居中", BS_PUSHBUTTON_, 228, y, 56, 24, IDC_ALIGN + 4);
+    add(hwnd, "BUTTON", "下对齐", BS_PUSHBUTTON_, 286, y, 46, 24, IDC_ALIGN + 5);
+    y += 28;
+    add(hwnd, "BUTTON", "水平分布", BS_PUSHBUTTON_, 8, y, 70, 24, IDC_DIST);
+    add(hwnd, "BUTTON", "垂直分布", BS_PUSHBUTTON_, 82, y, 70, 24, IDC_DIST + 1);
+    y += 30;
+    add(hwnd, "STATIC", "校验：OK", 0, 8, y, 320, 44, IDC_VALID);
 
     init_state(hwnd, cb);
+    // keyboard shortcuts on the item list + 1 s live binding refresh
+    let lb = GetDlgItem(hwnd, IDC_LIST as i32);
+    let old = SetWindowLongPtrW(lb, GWLP_WNDPROC, list_subclass as usize as isize);
+    LIST_OLD_PROC.store(old, Ordering::SeqCst);
+    SetTimer(hwnd, 1, 1000, None);
     ShowWindow(hwnd, 5);
     let mut msg: MSG = std::mem::zeroed();
     while GetMessageW(&mut msg, 0, 0, 0) > 0 {
@@ -324,6 +421,15 @@ pub fn fake_vals(th: &crate::theme::Theme) -> std::collections::HashMap<String, 
         ("Date", "2026/1/1"),
         ("Weather", "晴间多云 西北风1级 22℃"),
         ("WaterPump", "----"),
+        ("CpuPump", "1450"),
+        ("FanCase1", "980"),
+        ("FanCase2", "760"),
+        ("FanCase3", "0"),
+        ("FanCase4", "--"),
+        ("Weekday", "周三"),
+        ("WeatherIcon", "2"),
+        ("WeatherIconMono", "2"),
+        ("WeatherIconLine", "2"),
     ];
     for (k, v) in defs {
         m.insert(k.to_string(), v.to_string());
@@ -386,10 +492,17 @@ unsafe fn init_state(hwnd: HWND, cb: HWND) {
         oy: 30,
         preview: Vec::new(),
         selected: None,
+        multi: Vec::new(),
         dragging: false,
         drag_sel: None,
         drag_dx: 0,
         drag_dy: 0,
+        drag_origin: Vec::new(),
+        guides: (None, None),
+        undo: Vec::new(),
+        redo: Vec::new(),
+        clip: None,
+        live: None,
     };
     *STATE.lock().unwrap() = Some(ctx);
     load_theme(hwnd, cur);
@@ -501,9 +614,10 @@ unsafe fn load_theme(hwnd: HWND, idx: usize) {
         let ctx = g.as_ref().unwrap();
         if ctx.theme.is_lanscape { (480i32, 320i32) } else { (320i32, 480i32) }
     };
-    SetWindowPos(hwnd, 0, 0, 0, 340 + cw + 30, 30 + ch + 190, SWP_NOMOVE | SWP_NOZORDER);
+    SetWindowPos(hwnd, 0, 0, 0, 340 + cw + 30, (30 + ch + 190).max(900), SWP_NOMOVE | SWP_NOZORDER);
     refresh_list(hwnd, 0);
     render_preview(hwnd);
+    show_validation(hwnd);
     InvalidateRect(hwnd, std::ptr::null(), 0);
 }
 
@@ -559,6 +673,7 @@ unsafe fn refresh_list(hwnd: HWND, select: i32) {
         SendMessageW(lb, LB_SETCURSEL_, s, 0);
         if let Some(ctx) = STATE.lock().unwrap().as_mut() {
             ctx.selected = Some(s);
+            ctx.multi = vec![s];
         }
         fill_fields(hwnd, s);
     }
@@ -632,23 +747,44 @@ unsafe fn draw_preview(hdc: HDC) {
         DIB_RGB_COLORS,
         SRCCOPY,
     );
-    // highlight the selected item with a green box
-    if let Some(idx) = ctx.selected {
+    // highlight every selected item (green), primary slightly thicker
+    let mut sel_idxs: Vec<usize> = ctx.multi.clone();
+    if sel_idxs.is_empty() {
+        if let Some(i) = ctx.selected {
+            sel_idxs.push(i);
+        }
+    }
+    let pen = CreatePen(PS_SOLID, 2, 0x0000FF00);
+    let old = SelectObject(hdc, pen);
+    let hollow = GetStockObject(HOLLOW_BRUSH as i32);
+    let oldb = SelectObject(hdc, hollow);
+    for idx in sel_idxs {
         if let Some(sel) = ctx.sels.get(idx).copied() {
             if let Some((bx, by, bw, bh)) = item_box(ctx, sel) {
                 let x1 = ctx.ox + bx;
                 let y1 = ctx.oy + by;
-                let pen = CreatePen(PS_SOLID, 2, 0x0000FF00);
-                let old = SelectObject(hdc, pen);
-                let hollow = GetStockObject(HOLLOW_BRUSH as i32);
-                let oldb = SelectObject(hdc, hollow);
                 let _ = Rectangle(hdc, x1 - 2, y1 - 2, x1 + bw + 2, y1 + bh + 2);
-                SelectObject(hdc, oldb);
-                SelectObject(hdc, old);
-                DeleteObject(pen);
             }
         }
     }
+    SelectObject(hdc, oldb);
+    SelectObject(hdc, old);
+    DeleteObject(pen);
+    // snap guides (yellow)
+    let gpen = CreatePen(PS_DOT, 1, 0x0000FFFF);
+    let gold = SelectObject(hdc, gpen);
+    if let Some(gx) = ctx.guides.0 {
+        let x = ctx.ox + gx;
+        let _ = MoveToEx(hdc, x, ctx.oy, std::ptr::null_mut());
+        let _ = LineTo(hdc, x, ctx.oy + ctx.ph);
+    }
+    if let Some(gy) = ctx.guides.1 {
+        let y = ctx.oy + gy;
+        let _ = MoveToEx(hdc, ctx.ox, y, std::ptr::null_mut());
+        let _ = LineTo(hdc, ctx.ox + ctx.pw, y);
+    }
+    SelectObject(hdc, gold);
+    DeleteObject(gpen);
 }
 
 
@@ -667,11 +803,16 @@ unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             }
             0
         }
+        WM_TIMER_ => {
+            tick_live(hwnd);
+            0
+        }
         WM_CLOSE_ => {
             DestroyWindow(hwnd);
             0
         }
         WM_DESTROY_ => {
+            KillTimer(hwnd, 1);
             PostQuitMessage(0);
             0
         }
@@ -1065,6 +1206,35 @@ unsafe fn fill_fields(hwnd: HWND, sel_idx: usize) {
         Sel::Bar(bi) => ctx.theme.bar_list[bi].vertical,
         _ => false,
     };
+    let bar_style = match sel {
+        Sel::Bar(bi) => {
+            let b = &ctx.theme.bar_list[bi];
+            (b.corner_radius, b.border_width, b.knob_size)
+        }
+        _ => (0, 0, 0),
+    };
+    let arch_style = match sel {
+        Sel::Arch(ai) => {
+            let a = &ctx.theme.arch_list[ai];
+            (a.round_caps, a.border, a.seg_deg, a.seg_gap_deg)
+        }
+        _ => (false, false, 0, 0),
+    };
+    let grad_hex = match sel {
+        Sel::Bar(bi) => ctx.theme.bar_list[bi].grad_to,
+        Sel::Arch(ai) => ctx.theme.arch_list[ai].grad_to,
+        _ => None,
+    }
+    .map(|c| format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2]))
+    .unwrap_or_default();
+    let (bmin, bmax, binv) = match sel {
+        Sel::Bar(bi) => (ctx.theme.bar_list[bi].item.min_value, ctx.theme.bar_list[bi].item.max_value, ctx.theme.bar_list[bi].item.invert),
+        Sel::Arch(ai) => (ctx.theme.arch_list[ai].item.min_value, ctx.theme.arch_list[ai].item.max_value, ctx.theme.arch_list[ai].item.invert),
+        Sel::GroupItem(gi, ii) => {
+            let it = &ctx.theme.group_list[gi].item_list[ii];
+            (it.min_value, it.max_value, it.invert)
+        }
+    };
     drop(g);
     match bar_dims {
         Some((bl, bh)) => {
@@ -1089,11 +1259,29 @@ unsafe fn fill_fields(hwnd: HWND, sel_idx: usize) {
     SendMessageW(chk_auto, BM_SETCHECK_, if bar_auto { 1 } else { 0 }, 0);
     let chk_vert = GetDlgItem(hwnd, IDC_BARVERT as i32);
     SendMessageW(chk_vert, BM_SETCHECK_, if bar_vert { 1 } else { 0 }, 0);
-    // bar-only controls: enable only while a bar is selected
+    // bar-only / arch-only / binding controls
     let is_bar = if bar_dims.is_some() { 1 } else { 0 };
-    for id in [IDC_BARLEN, IDC_BARHEIGHT, IDC_BARAUTO, IDC_BARVERT] {
+    for id in [IDC_BARLEN, IDC_BARHEIGHT, IDC_BARAUTO, IDC_BARVERT, IDC_BARCORNER, IDC_BARBORDER, IDC_BARKNOB] {
         EnableWindow(GetDlgItem(hwnd, id as i32), is_bar);
     }
+    let is_arch = if matches!(sel, Sel::Arch(_)) { 1 } else { 0 };
+    for id in [IDC_ARCHCAPS, IDC_ARCHBORDER, IDC_ARCHSEG, IDC_ARCHGAP] {
+        EnableWindow(GetDlgItem(hwnd, id as i32), is_arch);
+    }
+    for id in [IDC_GRAD, IDC_MIN, IDC_MAX, IDC_INV] {
+        EnableWindow(GetDlgItem(hwnd, id as i32), if is_bar == 1 || is_arch == 1 { 1 } else { 0 });
+    }
+    set_text(hwnd, IDC_BARCORNER, &bar_style.0.to_string());
+    set_text(hwnd, IDC_BARBORDER, &bar_style.1.to_string());
+    set_text(hwnd, IDC_BARKNOB, &bar_style.2.to_string());
+    set_text(hwnd, IDC_GRAD, &grad_hex);
+    SendMessageW(GetDlgItem(hwnd, IDC_ARCHCAPS as i32), BM_SETCHECK_, if arch_style.0 { 1 } else { 0 }, 0);
+    SendMessageW(GetDlgItem(hwnd, IDC_ARCHBORDER as i32), BM_SETCHECK_, if arch_style.1 { 1 } else { 0 }, 0);
+    set_text(hwnd, IDC_ARCHSEG, &arch_style.2.to_string());
+    set_text(hwnd, IDC_ARCHGAP, &arch_style.3.to_string());
+    set_text(hwnd, IDC_MIN, &format!("{}", bmin));
+    set_text(hwnd, IDC_MAX, &format!("{}", if bmax > 0.0 { bmax } else { 100.0 }));
+    SendMessageW(GetDlgItem(hwnd, IDC_INV as i32), BM_SETCHECK_, if binv { 1 } else { 0 }, 0);
     let fcb2 = GetDlgItem(hwnd, IDC_FONTFAM as i32);
     SendMessageW(fcb2, CB_SETCURSEL_, fam_sel, 0);
 }
@@ -1162,11 +1350,39 @@ unsafe fn apply_fields(hwnd: HWND) {
     let enabled = SendMessageW(chk, BM_GETCHECK_, 0, 0) != 0;
     let auto_col = SendMessageW(GetDlgItem(hwnd, IDC_BARAUTO as i32), BM_GETCHECK_, 0, 0) != 0;
     let vert_bar = SendMessageW(GetDlgItem(hwnd, IDC_BARVERT as i32), BM_GETCHECK_, 0, 0) != 0;
+    let corner: i32 = ctl_text(hwnd, IDC_BARCORNER).trim().parse().unwrap_or(0);
+    let border_w: i32 = ctl_text(hwnd, IDC_BARBORDER).trim().parse().unwrap_or(0);
+    let knob: i32 = ctl_text(hwnd, IDC_BARKNOB).trim().parse().unwrap_or(0);
+    let caps = SendMessageW(GetDlgItem(hwnd, IDC_ARCHCAPS as i32), BM_GETCHECK_, 0, 0) != 0;
+    let arch_border = SendMessageW(GetDlgItem(hwnd, IDC_ARCHBORDER as i32), BM_GETCHECK_, 0, 0) != 0;
+    let seg_deg: i32 = ctl_text(hwnd, IDC_ARCHSEG).trim().parse().unwrap_or(0);
+    let seg_gap: i32 = ctl_text(hwnd, IDC_ARCHGAP).trim().parse().unwrap_or(0);
+    let inv = SendMessageW(GetDlgItem(hwnd, IDC_INV as i32), BM_GETCHECK_, 0, 0) != 0;
+    let bmin: f32 = ctl_text(hwnd, IDC_MIN).trim().parse().unwrap_or(0.0);
+    let bmax: f32 = ctl_text(hwnd, IDC_MAX).trim().parse().unwrap_or(100.0);
+    let grad_to: Option<[u8; 4]> = {
+        let g = ctl_text(hwnd, IDC_GRAD);
+        let g = g.trim().trim_start_matches('#');
+        if g.len() == 6 {
+            let p = (
+                u8::from_str_radix(&g[0..2], 16),
+                u8::from_str_radix(&g[2..4], 16),
+                u8::from_str_radix(&g[4..6], 16),
+            );
+            match p {
+                (Ok(r), Ok(gg), Ok(b)) => Some([r, gg, b, 255]),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    };
 
     {
         let mut g = STATE.lock().unwrap();
         let Some(ctx) = g.as_mut() else { return };
         let Some(sel) = ctx.sels.get(sel_idx).copied() else { return };
+        push_undo(ctx);
         let (cw, ch) = if ctx.theme.is_lanscape { (480i32, 320i32) } else { (320i32, 480i32) };
         let x = x.clamp(0, cw - 1);
         let y = y.clamp(0, ch - 1);
@@ -1179,6 +1395,9 @@ unsafe fn apply_fields(hwnd: HWND) {
                 it.enabled = enabled;
                 it.str_len = str_len;
                 it.value_str = if value.is_empty() { None } else { Some(value) };
+                it.min_value = bmin;
+                it.max_value = bmax;
+                it.invert = inv;
                 if let Some(f) = &mut it.font {
                     f.size = size;
                     f.color = color;
@@ -1200,6 +1419,13 @@ unsafe fn apply_fields(hwnd: HWND) {
                 }
                 b.auto_color = auto_col;
                 b.vertical = vert_bar;
+                b.corner_radius = corner.max(0);
+                b.border_width = border_w.max(0);
+                b.knob_size = knob.max(0);
+                b.grad_to = grad_to;
+                b.item.min_value = bmin;
+                b.item.max_value = bmax;
+                b.item.invert = inv;
                 if let Some(f) = &mut b.item.font {
                     f.size = size;
                     f.color = color;
@@ -1213,6 +1439,14 @@ unsafe fn apply_fields(hwnd: HWND) {
                 a.item.pos_y = y;
                 a.item.enabled = enabled;
                 a.item.str_len = str_len;
+                a.round_caps = caps;
+                a.border = arch_border;
+                a.seg_deg = seg_deg.max(0);
+                a.seg_gap_deg = seg_gap.max(0);
+                a.grad_to = grad_to;
+                a.item.min_value = bmin;
+                a.item.max_value = bmax;
+                a.item.invert = inv;
                 if let Some(f) = &mut a.item.font {
                     f.size = size;
                     f.color = color;
@@ -1228,6 +1462,7 @@ unsafe fn apply_fields(hwnd: HWND) {
     save_theme();
     fill_fields(hwnd, sel_idx);
     render_preview(hwnd);
+    show_validation(hwnd);
     InvalidateRect(hwnd, std::ptr::null(), 0);
 }
 
@@ -1244,6 +1479,7 @@ unsafe fn add_item(hwnd: HWND) {
     {
         let mut g = STATE.lock().unwrap();
         let Some(ctx) = g.as_mut() else { return };
+        push_undo(ctx);
         // group: the group of the currently selected item if it is a GroupItem, else first enabled group
         let mut gi = ctx.theme.group_list.iter().position(|g| g.enabled).unwrap_or(0);
         if cur >= 0 {
@@ -1277,6 +1513,9 @@ unsafe fn add_item(hwnd: HWND) {
             flash_data_offset: 0,
             interval_all: 0,
             font: Some(font),
+            min_value: 0.0,
+            max_value: 100.0,
+            invert: false,
         };
         ctx.theme.group_list[gi].item_list.push(item);
         rebuild_labels(ctx);
@@ -1312,7 +1551,8 @@ fn item_box(ctx: &Ctx, sel: Sel) -> Option<(i32, i32, i32, i32)> {
         }
         Sel::Bar(bi) => {
             let b = ctx.theme.bar_list.get(bi)?;
-            Some((b.item.pos_x, b.item.pos_y, b.length.max(8), b.height.max(4)))
+            let (bw, bh) = if b.vertical { (b.height, b.length) } else { (b.length, b.height) };
+            Some((b.item.pos_x, b.item.pos_y, bw.max(8), bh.max(4)))
         }
         Sel::Arch(ai) => {
             let a = ctx.theme.arch_list.get(ai)?;
@@ -1337,6 +1577,7 @@ fn hit_test(ctx: &Ctx, cx: i32, cy: i32) -> Option<usize> {
 }
 
 unsafe fn start_drag(hwnd: HWND, mx: i32, my: i32) {
+    sync_multi(hwnd);
     let mut g = STATE.lock().unwrap();
     let Some(ctx) = g.as_mut() else { return };
     let cx = mx - ctx.ox;
@@ -1345,24 +1586,35 @@ unsafe fn start_drag(hwnd: HWND, mx: i32, my: i32) {
         return;
     }
     let Some(idx) = hit_test(ctx, cx, cy) else { return };
+    // clicking an unselected item selects only it; clicking a selected one keeps the group
+    if !ctx.multi.contains(&idx) {
+        ctx.multi = vec![idx];
+        ctx.selected = Some(idx);
+    }
+    ctx.selected = Some(idx);
     if let Some(sel) = ctx.sels.get(idx).copied() {
-        let (px, py) = match sel {
-            Sel::GroupItem(gi, ii) => {
-                let it = &ctx.theme.group_list[gi].item_list[ii];
-                (it.pos_x, it.pos_y)
-            }
-            Sel::Bar(bi) => (ctx.theme.bar_list[bi].item.pos_x, ctx.theme.bar_list[bi].item.pos_y),
-            Sel::Arch(ai) => (ctx.theme.arch_list[ai].item.pos_x, ctx.theme.arch_list[ai].item.pos_y),
-        };
-        ctx.dragging = true;
-        ctx.drag_sel = Some(idx);
-        ctx.drag_dx = cx - px;
-        ctx.drag_dy = cy - py;
+        if let Some((px, py)) = sel_pos(ctx, sel) {
+            push_undo(ctx);
+            ctx.drag_origin = ctx
+                .multi
+                .iter()
+                .filter_map(|i| {
+                    let s = ctx.sels.get(*i).copied()?;
+                    let (x, y) = sel_pos(ctx, s)?;
+                    Some((s, x, y))
+                })
+                .collect();
+            ctx.dragging = true;
+            ctx.drag_sel = Some(idx);
+            ctx.drag_dx = cx - px;
+            ctx.drag_dy = cy - py;
+            ctx.guides = (None, None);
+        }
     }
     drop(g);
     let Some(idx) = STATE.lock().unwrap().as_ref().and_then(|c| c.drag_sel) else { return };
     let lb = GetDlgItem(hwnd, IDC_LIST as i32);
-    SendMessageW(lb, LB_SETCURSEL_, idx, 0);
+    SendMessageW(lb, LB_SETCURSEL_, idx as usize, 0);
     fill_fields(hwnd, idx);
     SetCapture(hwnd);
 }
@@ -1399,27 +1651,64 @@ unsafe fn continue_drag(hwnd: HWND, mx: i32, my: i32) {
                         }
                         nx = nx.clamp(0, maxx);
                         ny = ny.clamp(0, maxy);
+                        // snapping: canvas edges/centre + other elements' edges/centres
+                        let mut gx: Option<i32> = None;
+                        let mut gy: Option<i32> = None;
+                        if let Some((bx, by, bw, bh)) = item_box(ctx, ctx.sels[idx]) {
+                            let _ = (bx, by);
+                            let mut tx: Vec<i32> = vec![0, cw / 2, cw];
+                            let mut ty: Vec<i32> = vec![0, ch / 2, ch];
+                            let sel_set: Vec<usize> = ctx.multi.clone();
+                            for (i, sel) in ctx.sels.iter().enumerate() {
+                                if sel_set.contains(&i) {
+                                    continue;
+                                }
+                                if let Some((ox, oy, ow, oh)) = item_box(ctx, *sel) {
+                                    tx.extend([ox, ox + ow / 2, ox + ow]);
+                                    ty.extend([oy, oy + oh / 2, oy + oh]);
+                                }
+                            }
+                            let mut bestx: Option<(i32, i32)> = None;
+                            for target in &tx {
+                                for (edge, off) in [(nx, 0), (nx + bw / 2, bw / 2), (nx + bw, bw)] {
+                                    let d = target - edge;
+                                    if d.abs() <= 5 && bestx.map_or(true, |(bd, _)| d.abs() < bd.abs()) {
+                                        bestx = Some((d, *target - off));
+                                    }
+                                }
+                            }
+                            if let Some((_, cand)) = bestx {
+                                nx = cand.clamp(0, maxx);
+                                gx = Some(tx.iter().min_by_key(|t| (**t - (nx + bw / 2)).abs()).copied().unwrap_or(nx));
+                            }
+                            let mut besty: Option<(i32, i32)> = None;
+                            for target in &ty {
+                                for (edge, off) in [(ny, 0), (ny + bh / 2, bh / 2), (ny + bh, bh)] {
+                                    let d = target - edge;
+                                    if d.abs() <= 5 && besty.map_or(true, |(bd, _)| d.abs() < bd.abs()) {
+                                        besty = Some((d, *target - off));
+                                    }
+                                }
+                            }
+                            if let Some((_, cand)) = besty {
+                                ny = cand.clamp(0, maxy);
+                                gy = Some(ty.iter().min_by_key(|t| (**t - (ny + bh / 2)).abs()).copied().unwrap_or(ny));
+                            }
+                        }
+                        ctx.guides = (gx, gy);
                     }
-                    match ctx.sels.get(idx).copied() {
-                        Some(Sel::GroupItem(gi, ii)) => {
-                            if let Some(it) = ctx.theme.group_list.get_mut(gi).and_then(|g| g.item_list.get_mut(ii)) {
-                                it.pos_x = nx;
-                                it.pos_y = ny;
-                            }
-                        }
-                        Some(Sel::Bar(bi)) => {
-                            if let Some(b) = ctx.theme.bar_list.get_mut(bi) {
-                                b.item.pos_x = nx;
-                                b.item.pos_y = ny;
-                            }
-                        }
-                        Some(Sel::Arch(ai)) => {
-                            if let Some(a) = ctx.theme.arch_list.get_mut(ai) {
-                                a.item.pos_x = nx;
-                                a.item.pos_y = ny;
-                            }
-                        }
-                        None => {}
+                    // move every dragged element by the primary delta
+                    let primary_origin = ctx
+                        .drag_origin
+                        .iter()
+                        .find(|(s, _, _)| matches!(ctx.sels.get(idx), Some(p) if format!("{:?}", p) == format!("{:?}", s)))
+                        .map(|(_, x, y)| (*x, *y))
+                        .unwrap_or((nx, ny));
+                    let ddx = nx - primary_origin.0;
+                    let ddy = ny - primary_origin.1;
+                    let origin = ctx.drag_origin.clone();
+                    for (sel, ox, oy) in origin {
+                        set_sel_pos(ctx, sel, ox + ddx, oy + ddy);
                     }
                     moved = true;
                 }
@@ -1441,6 +1730,8 @@ unsafe fn end_drag(hwnd: HWND) {
         match g.as_mut() {
             Some(c) if c.dragging => {
                 c.dragging = false;
+                c.guides = (None, None);
+                c.drag_origin.clear();
                 true
             }
             _ => false,
@@ -1452,8 +1743,739 @@ unsafe fn end_drag(hwnd: HWND) {
             clamp_theme(&mut c.theme);
         }
         save_theme();
+        show_validation(hwnd);
+        InvalidateRect(hwnd, std::ptr::null(), 0);
     }
-    let _ = hwnd;
+}
+
+
+static LIST_OLD_PROC: AtomicIsize = AtomicIsize::new(0);
+
+unsafe fn sync_multi(hwnd: HWND) {
+    let lb = GetDlgItem(hwnd, IDC_LIST as i32);
+    let primary = SendMessageW(lb, LB_GETCURSEL_, 0, 0);
+    let count = SendMessageW(lb, LB_GETSELCOUNT_, 0, 0).max(0) as usize;
+    let mut idxs: Vec<usize> = Vec::new();
+    if count > 1 && count < 4096 {
+        let mut buf = vec![0i32; count];
+        let got = SendMessageW(lb, LB_GETSELITEMS_, count as usize, buf.as_mut_ptr() as isize);
+        for v in buf.iter().take(got.max(0) as usize) {
+            if *v >= 0 {
+                idxs.push(*v as usize);
+            }
+        }
+    }
+    if idxs.is_empty() && primary >= 0 {
+        idxs.push(primary as usize);
+    }
+    if let Some(c) = STATE.lock().unwrap().as_mut() {
+        c.multi = idxs;
+        c.selected = if primary >= 0 { Some(primary as usize) } else { None };
+    }
+}
+
+fn push_undo(ctx: &mut Ctx) {
+    ctx.undo.push(ctx.theme.clone());
+    if ctx.undo.len() > 80 {
+        ctx.undo.remove(0);
+    }
+    ctx.redo.clear();
+}
+
+unsafe fn show_validation(hwnd: HWND) {
+    let msgs = {
+        let g = STATE.lock().unwrap();
+        match g.as_ref() {
+            Some(c) => validate_theme(&c.theme),
+            None => Vec::new(),
+        }
+    };
+    let text = if msgs.is_empty() { "校验：OK".to_string() } else { format!("校验：{}", msgs.join("；")) };
+    let h = GetDlgItem(hwnd, IDC_VALID as i32);
+    if h != 0 {
+        let w = wide(&text);
+        SetWindowTextW(h, w.as_ptr());
+    }
+}
+
+fn validate_theme(th: &crate::theme::Theme) -> Vec<String> {
+    let (cw, ch) = if th.is_lanscape { (480i32, 320i32) } else { (320i32, 480i32) };
+    let mut out = Vec::new();
+    let mut oob = 0;
+    for g in &th.group_list {
+        for it in &g.item_list {
+            if it.pos_x < 0 || it.pos_y < 0 || it.pos_x > cw - 1 || it.pos_y > ch - 1 {
+                oob += 1;
+            }
+        }
+    }
+    for b in &th.bar_list {
+        let (bw, bh) = if b.vertical { (b.height, b.length) } else { (b.length, b.height) };
+        if b.item.pos_x < 0 || b.item.pos_y < 0 || b.item.pos_x + bw > cw || b.item.pos_y + bh > ch {
+            oob += 1;
+        }
+    }
+    for a in &th.arch_list {
+        if a.item.pos_x < 0 || a.item.pos_y < 0 || a.item.pos_x + a.arch_r > cw || a.item.pos_y + a.arch_r > ch {
+            oob += 1;
+        }
+    }
+    if oob > 0 {
+        out.push(format!("{oob} 个元素超出画布"));
+    }
+    let mut bad = 0;
+    for b in &th.bar_list {
+        if b.length <= 0 || b.height <= 0 {
+            bad += 1;
+        }
+    }
+    for a in &th.arch_list {
+        if a.arch_r <= 0 || a.arch_width <= 0.0 {
+            bad += 1;
+        }
+    }
+    if bad > 0 {
+        out.push(format!("{bad} 个条/弧尺寸无效"));
+    }
+    let known = |name: &str| -> bool {
+        name.starts_with("userDefine") || name == "Weather" || SENSOR_NAMES.contains(&name)
+    };
+    let mut unknown = 0;
+    for g in &th.group_list {
+        for it in &g.item_list {
+            if it.enabled && !known(&it.item_name) {
+                unknown += 1;
+            }
+        }
+    }
+    for b in &th.bar_list {
+        if b.item.enabled && !known(&b.item.item_name) { unknown += 1; }
+    }
+    for a in &th.arch_list {
+        if a.item.enabled && !known(&a.item.item_name) { unknown += 1; }
+    }
+    if unknown > 0 {
+        out.push(format!("{unknown} 个数据项名未知"));
+    }
+    out
+}
+
+unsafe fn after_change(hwnd: HWND, select: Option<usize>) {
+    {
+        let mut g = STATE.lock().unwrap();
+        if let Some(c) = g.as_mut() {
+            clamp_theme(&mut c.theme);
+            rebuild_labels(c);
+        }
+    }
+    let sel = select.map(|v| v as i32).unwrap_or(-1);
+    refresh_list(hwnd, sel);
+    save_theme();
+    render_preview(hwnd);
+    show_validation(hwnd);
+    InvalidateRect(hwnd, std::ptr::null(), 0);
+}
+
+unsafe fn do_undo(hwnd: HWND, is_redo: bool) {
+    let (theme_opt, idx) = {
+        let mut g = STATE.lock().unwrap();
+        match g.as_mut() {
+            Some(c) => {
+                let src = if is_redo { &mut c.redo } else { &mut c.undo };
+                let t = src.pop();
+                match t {
+                    Some(prev) => {
+                        let cur = std::mem::replace(&mut c.theme, prev);
+                        if is_redo { c.undo.push(cur); } else { c.redo.push(cur); }
+                        rebuild_labels(c);
+                        (true, 0usize)
+                    }
+                    None => (false, 0),
+                }
+            }
+            None => (false, 0),
+        }
+    };
+    if theme_opt {
+        let _ = idx;
+        refresh_list(hwnd, -1);
+        save_theme();
+        render_preview(hwnd);
+        show_validation(hwnd);
+        InvalidateRect(hwnd, std::ptr::null(), 0);
+    }
+}
+
+unsafe fn copy_sel(hwnd: HWND) {
+    sync_multi(hwnd);
+    let mut g = STATE.lock().unwrap();
+    let Some(c) = g.as_mut() else { return };
+    let idx = match c.selected.or_else(|| c.multi.first().copied()) {
+        Some(i) => i,
+        None => return,
+    };
+    let Some(sel) = c.sels.get(idx).copied() else { return };
+    c.clip = match sel {
+        Sel::GroupItem(gi, ii) => c.theme.group_list.get(gi).and_then(|g| g.item_list.get(ii)).cloned().map(Clip::Item),
+        Sel::Bar(bi) => c.theme.bar_list.get(bi).cloned().map(Clip::Bar),
+        Sel::Arch(ai) => c.theme.arch_list.get(ai).cloned().map(Clip::Arch),
+    };
+}
+
+unsafe fn paste_clip(hwnd: HWND, offset_link: bool) -> Option<usize> {
+    let (cw, ch) = {
+        let g = STATE.lock().unwrap();
+        match g.as_ref() {
+            Some(c) => (if c.theme.is_lanscape { 480 } else { 320 }, if c.theme.is_lanscape { 320 } else { 480 }),
+            None => return None,
+        }
+    };
+    let mut g = STATE.lock().unwrap();
+    let c = g.as_mut()?;
+    let clip = c.clip.clone()?;
+    push_undo(c);
+    let new_idx;
+    match clip {
+        Clip::Item(mut it) => {
+            it.pos_x = (it.pos_x + 10).clamp(0, cw - 1);
+            it.pos_y = (it.pos_y + 10).clamp(0, ch - 1);
+            let gi = match c.selected.and_then(|i| c.sels.get(i).copied()) {
+                Some(Sel::GroupItem(g2, _)) => g2,
+                _ => c.theme.group_list.iter().position(|g| g.enabled).unwrap_or(0),
+            };
+            if c.theme.group_list.is_empty() {
+                return None;
+            }
+            let list = &mut c.theme.group_list[gi].item_list;
+            list.push(it);
+            let n = list.len() - 1;
+            rebuild_labels(c);
+            new_idx = c.sels.iter().position(|s| matches!(s, Sel::GroupItem(g3, i3) if *g3 == gi && *i3 == n)).unwrap_or(0);
+        }
+        Clip::Bar(mut b) => {
+            b.item.pos_x = (b.item.pos_x + 10).clamp(0, cw - 1);
+            b.item.pos_y = (b.item.pos_y + 10).clamp(0, ch - 1);
+            c.theme.bar_list.push(b);
+            let n = c.theme.bar_list.len() - 1;
+            rebuild_labels(c);
+            new_idx = c.sels.iter().position(|s| matches!(s, Sel::Bar(i3) if *i3 == n)).unwrap_or(0);
+        }
+        Clip::Arch(mut a) => {
+            a.item.pos_x = (a.item.pos_x + 10).clamp(0, cw - 1);
+            a.item.pos_y = (a.item.pos_y + 10).clamp(0, ch - 1);
+            c.theme.arch_list.push(a);
+            let n = c.theme.arch_list.len() - 1;
+            rebuild_labels(c);
+            new_idx = c.sels.iter().position(|s| matches!(s, Sel::Arch(i3) if *i3 == n)).unwrap_or(0);
+        }
+    }
+    let _ = offset_link;
+    drop(g);
+    // the pasted element becomes the new clipboard content (so repeated paste keeps stepping)
+    copy_sel(hwnd);
+    after_change(hwnd, Some(new_idx));
+    Some(new_idx)
+}
+
+unsafe fn paste_sel(hwnd: HWND) {
+    let _ = paste_clip(hwnd, false);
+}
+
+unsafe fn duplicate_sel(hwnd: HWND) {
+    copy_sel(hwnd);
+    let _ = paste_clip(hwnd, false);
+}
+
+unsafe fn delete_selected(hwnd: HWND) {
+    sync_multi(hwnd);
+    let mut g = STATE.lock().unwrap();
+    let Some(c) = g.as_mut() else { return };
+    let mut positions: Vec<usize> = c.multi.clone();
+    if positions.is_empty() {
+        if let Some(i) = c.selected {
+            positions.push(i);
+        }
+    }
+    if positions.is_empty() {
+        return;
+    }
+    push_undo(c);
+    let mut sels: Vec<Sel> = positions.iter().filter_map(|i| c.sels.get(*i).copied()).collect();
+    sels.sort_by_key(|sel| match sel {
+        Sel::GroupItem(gi, ii) => (0i64, (*gi as i64) * 10000 + *ii as i64),
+        Sel::Bar(bi) => (1, *bi as i64),
+        Sel::Arch(ai) => (2, *ai as i64),
+    });
+    for sel in sels.into_iter().rev() {
+        match sel {
+            Sel::GroupItem(gi, ii) => {
+                if let Some(gl) = c.theme.group_list.get_mut(gi) {
+                    if ii < gl.item_list.len() {
+                        gl.item_list.remove(ii);
+                    }
+                }
+            }
+            Sel::Bar(bi) => {
+                if bi < c.theme.bar_list.len() {
+                    c.theme.bar_list.remove(bi);
+                }
+            }
+            Sel::Arch(ai) => {
+                if ai < c.theme.arch_list.len() {
+                    c.theme.arch_list.remove(ai);
+                }
+            }
+        }
+    }
+    rebuild_labels(c);
+    c.multi.clear();
+    drop(g);
+    after_change(hwnd, Some(0));
+}
+
+unsafe fn nudge(hwnd: HWND, dx: i32, dy: i32) {
+    sync_multi(hwnd);
+    {
+        let mut g = STATE.lock().unwrap();
+        let Some(c) = g.as_mut() else { return };
+        let (cw, ch) = (if c.theme.is_lanscape { 480 } else { 320 }, if c.theme.is_lanscape { 320 } else { 480 });
+        if c.multi.is_empty() {
+            return;
+        }
+        push_undo(c);
+        let idxs = c.multi.clone();
+        for idx in idxs {
+            if let Some(sel) = c.sels.get(idx).copied() {
+                match sel {
+                    Sel::GroupItem(gi, ii) => {
+                        if let Some(it) = c.theme.group_list.get_mut(gi).and_then(|g2| g2.item_list.get_mut(ii)) {
+                            it.pos_x = (it.pos_x + dx).clamp(0, cw - 1);
+                            it.pos_y = (it.pos_y + dy).clamp(0, ch - 1);
+                        }
+                    }
+                    Sel::Bar(bi) => {
+                        if let Some(b) = c.theme.bar_list.get_mut(bi) {
+                            let (bw, bh) = if b.vertical { (b.height, b.length) } else { (b.length, b.height) };
+                            b.item.pos_x = (b.item.pos_x + dx).clamp(0, (cw - bw.max(1)).max(0));
+                            b.item.pos_y = (b.item.pos_y + dy).clamp(0, (ch - bh.max(1)).max(0));
+                        }
+                    }
+                    Sel::Arch(ai) => {
+                        if let Some(a) = c.theme.arch_list.get_mut(ai) {
+                            a.item.pos_x = (a.item.pos_x + dx).clamp(0, (cw - a.arch_r.max(1)).max(0));
+                            a.item.pos_y = (a.item.pos_y + dy).clamp(0, (ch - a.arch_r.max(1)).max(0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    {
+        let g = STATE.lock().unwrap();
+        if let Some(c) = g.as_ref() {
+            if let Some(idx) = c.selected {
+                if let Some(sel) = c.sels.get(idx).copied() {
+                    if let Some((px, py)) = sel_pos(c, sel) {
+                        drop(g);
+                        set_text(hwnd, IDC_X, &px.to_string());
+                        set_text(hwnd, IDC_Y, &py.to_string());
+                    }
+                }
+            }
+        }
+    }
+    save_theme();
+    render_preview(hwnd);
+    InvalidateRect(hwnd, std::ptr::null(), 0);
+}
+
+fn sel_pos(c: &Ctx, sel: Sel) -> Option<(i32, i32)> {
+    match sel {
+        Sel::GroupItem(gi, ii) => {
+            let it = c.theme.group_list.get(gi)?.item_list.get(ii)?;
+            Some((it.pos_x, it.pos_y))
+        }
+        Sel::Bar(bi) => c.theme.bar_list.get(bi).map(|b| (b.item.pos_x, b.item.pos_y)),
+        Sel::Arch(ai) => c.theme.arch_list.get(ai).map(|a| (a.item.pos_x, a.item.pos_y)),
+    }
+}
+
+fn set_sel_pos(c: &mut Ctx, sel: Sel, x: i32, y: i32) {
+    let (cw, ch) = (if c.theme.is_lanscape { 480 } else { 320 }, if c.theme.is_lanscape { 320 } else { 480 });
+    match sel {
+        Sel::GroupItem(gi, ii) => {
+            if let Some(it) = c.theme.group_list.get_mut(gi).and_then(|g| g.item_list.get_mut(ii)) {
+                it.pos_x = x.clamp(0, cw - 1);
+                it.pos_y = y.clamp(0, ch - 1);
+            }
+        }
+        Sel::Bar(bi) => {
+            if let Some(b) = c.theme.bar_list.get_mut(bi) {
+                let (bw, bh) = if b.vertical { (b.height, b.length) } else { (b.length, b.height) };
+                b.item.pos_x = x.clamp(0, (cw - bw.max(1)).max(0));
+                b.item.pos_y = y.clamp(0, (ch - bh.max(1)).max(0));
+            }
+        }
+        Sel::Arch(ai) => {
+            if let Some(a) = c.theme.arch_list.get_mut(ai) {
+                a.item.pos_x = x.clamp(0, (cw - a.arch_r.max(1)).max(0));
+                a.item.pos_y = y.clamp(0, (ch - a.arch_r.max(1)).max(0));
+            }
+        }
+    }
+}
+
+unsafe fn align_selected(hwnd: HWND, mode: usize) {
+    sync_multi(hwnd);
+    {
+        let mut g = STATE.lock().unwrap();
+        let Some(c) = g.as_mut() else { return };
+        let sels: Vec<Sel> = c.multi.iter().filter_map(|i| c.sels.get(*i).copied()).collect();
+        if sels.is_empty() {
+            return;
+        }
+        let (cw, ch) = (if c.theme.is_lanscape { 480 } else { 320 }, if c.theme.is_lanscape { 320 } else { 480 });
+        let boxes: Vec<(Sel, i32, i32, i32, i32)> = sels
+            .iter()
+            .filter_map(|s| item_box(c, *s).map(|(x, y, w, h)| (*s, x, y, w, h)))
+            .collect();
+        if boxes.is_empty() {
+            return;
+        }
+        push_undo(c);
+        if boxes.len() == 1 {
+            let (sel, x, y, w, h) = boxes[0];
+            let (nx, ny) = match mode {
+                0 => (0, y),
+                1 => ((cw - w) / 2, y),
+                2 => (cw - w, y),
+                3 => (x, 0),
+                4 => (x, (ch - h) / 2),
+                _ => (x, ch - h),
+            };
+            set_sel_pos(c, sel, nx, ny);
+        } else {
+            let minx = boxes.iter().map(|b| b.1).min().unwrap();
+            let maxx = boxes.iter().map(|b| b.1 + b.3).max().unwrap();
+            let miny = boxes.iter().map(|b| b.2).min().unwrap();
+            let maxy = boxes.iter().map(|b| b.2 + b.4).max().unwrap();
+            for (sel, x, y, w, h) in boxes {
+                let (nx, ny) = match mode {
+                    0 => (minx, y),
+                    1 => ((minx + maxx) / 2 - w / 2, y),
+                    2 => (maxx - w, y),
+                    3 => (x, miny),
+                    4 => (x, (miny + maxy) / 2 - h / 2),
+                    _ => (x, maxy - h),
+                };
+                set_sel_pos(c, sel, nx, ny);
+            }
+        }
+    }
+    after_change(hwnd, None);
+}
+
+unsafe fn distribute_selected(hwnd: HWND, vertical: bool) {
+    sync_multi(hwnd);
+    {
+        let mut g = STATE.lock().unwrap();
+        let Some(c) = g.as_mut() else { return };
+        let sels: Vec<Sel> = c.multi.iter().filter_map(|i| c.sels.get(*i).copied()).collect();
+        let mut boxes: Vec<(Sel, i32, i32, i32, i32)> = sels
+            .iter()
+            .filter_map(|s| item_box(c, *s).map(|(x, y, w, h)| (*s, x, y, w, h)))
+            .collect();
+        if boxes.len() < 3 {
+            return;
+        }
+        // sort by start position along the axis
+        boxes.sort_by_key(|b| if vertical { b.2 } else { b.1 });
+        let n = boxes.len();
+        let start = if vertical { boxes[0].2 } else { boxes[0].1 };
+        let end = if vertical { boxes[n - 1].2 + boxes[n - 1].4 } else { boxes[n - 1].1 + boxes[n - 1].3 };
+        let total: i32 = boxes.iter().map(|b| if vertical { b.4 } else { b.3 }).sum();
+        let gap = (end - start - total) / (n as i32 - 1);
+        push_undo(c);
+        let mut cursor = start;
+        for (sel, x, y, w, h) in boxes {
+            if vertical {
+                set_sel_pos(c, sel, x, cursor);
+                cursor += h + gap;
+            } else {
+                set_sel_pos(c, sel, cursor, y);
+                cursor += w + gap;
+            }
+        }
+    }
+    after_change(hwnd, None);
+}
+
+/// Binding picker: refresh the "添加数据项" combo labels with live sensor values.
+unsafe fn tick_live(hwnd: HWND) {
+    let vals = {
+        let mut g = STATE.lock().unwrap();
+        let Some(c) = g.as_mut() else { return };
+        if c.live.is_none() {
+            c.live = Some(LiveSensor(Some(crate::sensors::Sensors::new())));
+        }
+        let s = match c.live.as_mut().and_then(|l| l.0.as_mut()) {
+            Some(s) => s,
+            None => return,
+        };
+        s.update();
+        let cfg_path = CONFIG_PATH.lock().unwrap().clone().unwrap_or_default();
+        let cfg = match crate::config::AppConfig::load(&cfg_path) {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        crate::app::build_values(s, &cfg)
+    };
+    let nc = GetDlgItem(hwnd, IDC_NEWNAME as i32);
+    if nc == 0 {
+        return;
+    }
+    let cur = SendMessageW(nc, CB_GETCURSEL_, 0, 0);
+    SendMessageW(nc, CB_RESETCONTENT_, 0, 0);
+    for n in SENSOR_NAMES {
+        let v = vals.get(*n).cloned().unwrap_or_default();
+        let label = if v.is_empty() { (*n).to_string() } else { format!("{}  [{}]", n, v) };
+        let w = wide(&label);
+        SendMessageW(nc, CB_ADDSTRING_, 0, w.as_ptr() as isize);
+    }
+    if cur >= 0 {
+        SendMessageW(nc, CB_SETCURSEL_, cur as usize, 0);
+    } else {
+        SendMessageW(nc, CB_SETCURSEL_, 0, 0);
+    }
+}
+
+unsafe extern "system" fn list_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_KEYDOWN_ {
+        let vk = wparam as u32;
+        let shift = (GetKeyState(0x10) & (0x8000u16 as i16)) != 0;
+        let ctrl = (GetKeyState(0x11) & (0x8000u16 as i16)) != 0;
+        let parent = GetParent(hwnd);
+        let step = if shift { 10 } else { 1 };
+        match vk {
+            0x25 => { nudge(parent, -step, 0); return 0; }
+            0x27 => { nudge(parent, step, 0); return 0; }
+            0x26 => { nudge(parent, 0, -step); return 0; }
+            0x28 => { nudge(parent, 0, step); return 0; }
+            0x2E => { delete_selected(parent); return 0; }
+            _ => {
+                if ctrl {
+                    match vk {
+                        0x43 => { copy_sel(parent); return 0; }
+                        0x56 => { paste_sel(parent); return 0; }
+                        0x44 => { duplicate_sel(parent); return 0; }
+                        0x5A => { do_undo(parent, false); return 0; }
+                        0x59 => { do_undo(parent, true); return 0; }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    let old = LIST_OLD_PROC.load(Ordering::SeqCst);
+    if old != 0 {
+        let f: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT = std::mem::transmute(old);
+        f(hwnd, msg, wparam, lparam)
+    } else {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
+
+fn ps_quote(p: &str) -> String {
+    p.replace('\'', "''")
+}
+
+fn run_powershell(cmd: &str) -> Result<(), String> {
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", cmd])
+        .output()
+        .map_err(|e| format!("powershell: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout).trim(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+/// Export the current theme folder as a .zip package (theme.json + images + fonts).
+unsafe fn export_zip(hwnd: HWND) {
+    let (theme_dir, name) = {
+        let g = STATE.lock().unwrap();
+        match g.as_ref() {
+            Some(c) => (c.theme_dir.clone(), c.theme.name.clone()),
+            None => return,
+        }
+    };
+    let filter: Vec<u16> = "主题包 (*.zip)\\0*.zip\\0所有文件 (*.*)\\0*.*\\0\\0".encode_utf16().collect();
+    let title: Vec<u16> = "导出主题包\\0".encode_utf16().collect();
+    let mut file_buf = [0u16; 1024];
+    let def_name = format!("{}.zip", if name.is_empty() { "theme" } else { &name });
+    for (i, ch) in def_name.encode_utf16().enumerate().take(1000) {
+        file_buf[i] = ch;
+    }
+    let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file_buf.as_mut_ptr();
+    ofn.nMaxFile = 1024;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.lpstrDefExt = "zip\0".encode_utf16().collect::<Vec<u16>>().as_ptr();
+    ofn.Flags = 0x2 | 0x4 | 0x800 | 0x80000; // OVERWRITEPROMPT | HIDEREADONLY | PATHMUSTEXIST | EXPLORER
+    let defext: Vec<u16> = "zip\0".encode_utf16().collect();
+    ofn.lpstrDefExt = defext.as_ptr();
+    if GetSaveFileNameW(&mut ofn) == 0 {
+        return;
+    }
+    let end = file_buf.iter().position(|&c| c == 0).unwrap_or(0);
+    let mut out = String::from_utf16_lossy(&file_buf[..end]);
+    if !out.to_lowercase().ends_with(".zip") {
+        out.push_str(".zip");
+    }
+    let _ = std::fs::remove_file(&out);
+    let cmd = format!(
+        "Compress-Archive -Path '{}' -DestinationPath '{}' -Force",
+        ps_quote(&format!("{}\\*", theme_dir.display())),
+        ps_quote(&out)
+    );
+    match run_powershell(&cmd) {
+        Ok(()) => msg_box(hwnd, &format!("已导出主题包：\n{out}")),
+        Err(e) => msg_box(hwnd, &format!("导出失败：{e}")),
+    }
+}
+
+/// Import a .zip theme package: unpack, validate theme.json, add to themes/index.json and open it.
+unsafe fn import_zip(hwnd: HWND) {
+    let filter: Vec<u16> = "主题包 (*.zip)\\0*.zip\\0所有文件 (*.*)\\0*.*\\0\\0".encode_utf16().collect();
+    let title: Vec<u16> = "导入主题包\\0".encode_utf16().collect();
+    let mut file_buf = [0u16; 1024];
+    let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file_buf.as_mut_ptr();
+    ofn.nMaxFile = 1024;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.Flags = 0x4 | 0x800 | 0x1000 | 0x80000;
+    if GetOpenFileNameW(&mut ofn) == 0 {
+        return;
+    }
+    let end = file_buf.iter().position(|&c| c == 0).unwrap_or(0);
+    let zip_path = String::from_utf16_lossy(&file_buf[..end]);
+    let (themes_dir, mut names) = {
+        let g = STATE.lock().unwrap();
+        match g.as_ref() {
+            Some(c) => (c.themes_dir.clone(), c.theme_names.clone()),
+            None => return,
+        }
+    };
+    let stem = std::path::Path::new(&zip_path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "导入主题".to_string());
+    let stem: String = stem.chars().filter(|c| !"\\\\/:*?\"<>|".contains(*c)).collect();
+    let stem = if stem.trim().is_empty() { "导入主题".to_string() } else { stem.trim().to_string() };
+    // unique folder name
+    let mut folder = stem.clone();
+    let mut n = 2;
+    while names.contains(&folder) || themes_dir.join(&folder).exists() {
+        folder = format!("{}_{}", stem, n);
+        n += 1;
+    }
+    let tmp = themes_dir.join(format!(".import_tmp_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = std::fs::create_dir_all(&tmp);
+    let cmd = format!(
+        "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+        ps_quote(&zip_path),
+        ps_quote(&tmp.to_string_lossy())
+    );
+    if let Err(e) = run_powershell(&cmd) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        msg_box(hwnd, &format!("解压失败：{e}"));
+        return;
+    }
+    // some zips wrap the theme in a single top-level folder: unwrap it
+    let mut src = tmp.clone();
+    if !src.join("theme.json").is_file() {
+        if let Ok(rd) = std::fs::read_dir(&src) {
+            let subs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            if subs.len() == 1 && subs[0].join("theme.json").is_file() {
+                src = subs[0].clone();
+            }
+        }
+    }
+    let tj = src.join("theme.json");
+    if !tj.is_file() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        msg_box(hwnd, "导入失败：压缩包里没有 theme.json");
+        return;
+    }
+    let mut th = match crate::theme::Theme::load(&tj) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&tmp);
+            msg_box(hwnd, &format!("导入失败：theme.json 解析错误：\n{e}"));
+            return;
+        }
+    };
+    let msgs = validate_theme(&th);
+    let clamped = clamp_theme(&mut th);
+    let dest = themes_dir.join(&folder);
+    if let Err(e) = std::fs::create_dir_all(&dest) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        msg_box(hwnd, &format!("创建目录失败：{e}"));
+        return;
+    }
+    if let Ok(rd) = std::fs::read_dir(&src) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file() {
+                let to = dest.join(e.file_name());
+                let _ = std::fs::copy(&p, &to);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    th.name = folder.clone();
+    if let Ok(js) = serde_json::to_string(&th) {
+        let _ = std::fs::write(dest.join("theme.json"), js);
+    }
+    names.push(folder.clone());
+    if let Ok(js) = serde_json::to_string(&names) {
+        let _ = std::fs::write(themes_dir.join("index.json"), js);
+    }
+    if let Some(c) = STATE.lock().unwrap().as_mut() {
+        c.theme_names = names.clone();
+    }
+    let cb = GetDlgItem(hwnd, IDC_THEME as i32);
+    SendMessageW(cb, CB_RESETCONTENT_, 0, 0);
+    for nm in &names {
+        let w = wide(nm);
+        SendMessageW(cb, CB_ADDSTRING_, 0, w.as_ptr() as isize);
+    }
+    let idx = names.len() - 1;
+    SendMessageW(cb, CB_SETCURSEL_, idx, 0);
+    load_theme(hwnd, idx);
+    set_config_theme_index(idx);
+    let note = if msgs.is_empty() {
+        "主题校验 OK".to_string()
+    } else {
+        format!("校验提示：{}", msgs.join("；"))
+    };
+    let extra = if clamped { "\n（部分越界元素已自动收回画布）" } else { "" };
+    msg_box(hwnd, &format!("已导入主题「{}」\n{}{}", folder, note, extra));
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1474,17 +2496,24 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 IDC_LIST => {
                     if code == 1 {
+                        sync_multi(hwnd);
                         let lb = GetDlgItem(hwnd, IDC_LIST as i32);
                         let idx = SendMessageW(lb, LB_GETCURSEL_, 0, 0);
                         if idx >= 0 {
-                            if let Some(ctx) = STATE.lock().unwrap().as_mut() {
-                                ctx.selected = Some(idx as usize);
-                            }
                             fill_fields(hwnd, idx as usize);
-                            InvalidateRect(hwnd, std::ptr::null(), 0);
                         }
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
                     }
                 }
+                IDC_UNDO => do_undo(hwnd, false),
+                IDC_REDO => do_undo(hwnd, true),
+                IDC_COPY => copy_sel(hwnd),
+                IDC_PASTE => paste_sel(hwnd),
+                IDC_DUP => duplicate_sel(hwnd),
+                IDC_DEL => delete_selected(hwnd),
+                x if x >= IDC_ALIGN && x <= IDC_ALIGN + 5 => align_selected(hwnd, x - IDC_ALIGN),
+                IDC_DIST => distribute_selected(hwnd, false),
+                x if x == IDC_DIST + 1 => distribute_selected(hwnd, true),
                 IDC_APPLY => {
                     apply_fields(hwnd);
                 }
@@ -1508,6 +2537,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 IDC_IMPORT => {
                     import_theme(hwnd);
                 }
+                IDC_EXPORTZIP => export_zip(hwnd),
+                IDC_IMPORTZIP => import_zip(hwnd),
                 _ => {}
             }
             0

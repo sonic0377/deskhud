@@ -44,15 +44,29 @@ pub fn build_values(s: &Sensors, cfg: &AppConfig) -> HashMap<String, String> {
     m.insert("Volume".to_string(), format!("{:.0}", s.volume_pct));
     m.insert("VulomeLoad".to_string(), format!("{:.0}", s.volume_pct));
     // speeds in MB/s; two decimals below 1 MB/s so idle upload traffic is visible
+    let bits_mode = cfg.net_unit_mode == "bits";
     let spd = |bps: f64| -> String {
-        let v = bps / 1048576.0;
-        if v < 1.0 { format!("{:.2}", v) } else { format!("{:.1}", v) }
+        if bits_mode {
+            // decimal megabits per second
+            let v = bps * 8.0 / 1_000_000.0;
+            if v < 1.0 { format!("{:.2}", v) } else { format!("{:.1}", v) }
+        } else {
+            // MiB/s (bytes, 1024-based)
+            let v = bps / 1048576.0;
+            if v < 1.0 { format!("{:.2}", v) } else { format!("{:.1}", v) }
+        }
     };
     m.insert("InternetUp".to_string(), spd(s.net_up_bps));
     m.insert("InternetDown".to_string(), spd(s.net_down_bps));
     let now = chrono::Local::now();
-    m.insert("Time".to_string(), now.format("%H:%M").to_string());
+    m.insert(
+        "Time".to_string(),
+        if cfg.time_12h { now.format("%I:%M").to_string() } else { now.format("%H:%M").to_string() },
+    );
+    let wd = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][now.weekday().num_days_from_monday() as usize];
+    m.insert("Weekday".to_string(), wd.to_string());
     m.insert("Weather".to_string(), crate::weather::value());
+    m.insert("WeatherIcon".to_string(), crate::weather::code().to_string());
     m.insert("Date".to_string(), format!("{}/{}/{}", now.year(), now.month(), now.day()));
     let _ = cfg;
     m
