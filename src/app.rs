@@ -195,6 +195,7 @@ impl App {
         let mut prev: Option<Canvas> = None;
         let mut halted = false;
         let mut halted_at: Option<std::time::Instant> = None;
+        let mut last_keepalive = std::time::Instant::now();
         loop {
             if halted {
                 // WM_QUERYENDSESSION can arrive without the session actually ending
@@ -237,6 +238,21 @@ impl App {
                     dlog(&format!("reload failed: {e}"));
                 }
                 prev = None;
+            }
+            // heartbeat: re-assert screen-on + brightness every 30 s so a panel-side
+            // sleep / blank (no traffic for a while) cannot leave the screen dark
+            if last_keepalive.elapsed() >= std::time::Duration::from_secs(30) {
+                last_keepalive = std::time::Instant::now();
+                let ka = self
+                    .dev
+                    .cmd(crate::proto::CMD_109, 0, 0, 0, 0)
+                    .and_then(|_| self.dev.set_brightness(self.cfg.blk_value.max(0).min(255) as u16));
+                if let Err(e) = ka {
+                    dlog(&format!("keepalive failed: {e} -> reconnect"));
+                    self.reconnect();
+                    prev = None;
+                    continue;
+                }
             }
             self.sensors.update();
             let vals = build_values(&self.sensors, &self.cfg);
