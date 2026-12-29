@@ -257,6 +257,7 @@ fn run(cfg: &str, themes: &str, port: &str) -> Result<(), String> {
         return Ok(());
     }
     let mut a = app::App::start(Path::new(cfg), Path::new(themes), Some(port))?;
+    app::dlog(&format!("started v{} pid={} port={} theme={}", env!("CARGO_PKG_VERSION"), std::process::id(), port, a.theme.name));
     a.init_screen()?;
     weather::spawn();
     tray::start(std::path::PathBuf::from(cfg));
