@@ -8,6 +8,18 @@ use crate::theme::Theme;
 use std::collections::HashMap;
 use std::path::Path;
 
+
+/// Append a line to deskhud.log next to the exe (the app has no console).
+pub fn dlog(msg: &str) {
+    if let Some(lg) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("deskhub.log"))) {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(lg) {
+            use std::io::Write;
+            let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+            let _ = writeln!(f, "[{ts}] {msg}");
+        }
+    }
+}
+
 pub fn build_values(s: &Sensors, cfg: &AppConfig) -> HashMap<String, String> {
     let mut m = HashMap::new();
     // optional Fahrenheit display
@@ -146,13 +158,13 @@ impl App {
     }
 
     fn reconnect(&mut self) {
-        eprintln!("reconnecting to {} ...", self.port);
+        dlog(&format!("send failed -> reconnecting to {}", self.port));
         loop {
             std::thread::sleep(std::time::Duration::from_secs(2));
             if let Ok(d) = Device::open(&self.port) {
                 self.dev = d;
                 if self.init_screen().is_ok() {
-                    println!("reconnected");
+                    dlog("reconnected");
                     return;
                 }
             }
@@ -191,17 +203,12 @@ impl App {
                 if let Some(t) = halted_at {
                     if t.elapsed() >= std::time::Duration::from_secs(6) && !crate::tray::session_ending() {
                         if let Err(e) = self.reload() {
-                            eprintln!("resume after query-endsession: {e}");
+                            dlog(&format!("resume after query-endsession failed: {e}"));
                         }
                         prev = None;
                         halted = false;
                         halted_at = None;
-                        if let Some(lg) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("off_log.txt"))) {
-                            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(lg) {
-                                use std::io::Write;
-                                let _ = writeln!(f, "resumed (no WM_ENDSESSION)");
-                            }
-                        }
+                        dlog("resumed after spurious WM_QUERYENDSESSION");
                         continue;
                     }
                 }
@@ -227,7 +234,7 @@ impl App {
             }
             if crate::settings::take_reload() {
                 if let Err(e) = self.reload() {
-                    eprintln!("reload: {e}");
+                    dlog(&format!("reload failed: {e}"));
                 }
                 prev = None;
             }
@@ -236,13 +243,13 @@ impl App {
             let cur = match render::render_theme(&self.theme, &self.theme_dir, &mut self.tr, &vals) {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("render error: {e}");
+                    dlog(&format!("render error: {e}"));
                     std::thread::sleep(std::time::Duration::from_millis(1000));
                     continue;
                 }
             };
             if let Err(e) = send_diff(&mut self.dev, prev.as_ref(), &cur) {
-                eprintln!("send error: {e}");
+                dlog(&format!("send error: {e}"));
                 prev = None;
                 self.reconnect();
                 continue;
