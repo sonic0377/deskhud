@@ -104,7 +104,7 @@ const WM_MOUSEMOVE_: u32 = 0x0200;
 const WM_LBUTTONUP_: u32 = 0x0202;
 
 const SENSOR_NAMES: &[&str] = &[
-    "GpuPower", "GpuFreq", "GpuTemp", "GpuLoad", "GpuFan", "GpuRam", "GpuRamLoad", "CpuTemp",
+    "GpuPower", "GpuFreq", "GpuTemp", "GpuHotspot", "GpuMemTemp", "GpuLoad", "GpuFan", "GpuRam", "GpuRamLoad", "CpuTemp",
     "CpuLoad", "CpuFreq", "CpuFan", "CpuPower", "RamLoad", "RamValue", "HDDLoad", "HDDTemp",
     "Volume", "VulomeLoad", "InternetUp", "InternetDown", "Time", "Date", "userDefine1",
     "userDefine2", "userDefine3", "userDefine4", "userDefine5", "userDefine6", "userDefine7",
@@ -142,7 +142,7 @@ fn default_strlen(name: &str) -> i32 {
         "GpuFreq" => 4,
         "CpuPower" => 3,
         "CpuFreq" => 3,
-        "GpuTemp" | "CpuTemp" | "GpuLoad" | "CpuLoad" | "RamLoad" | "HDDLoad" | "HDDTemp" | "VulomeLoad" => 2,
+        "GpuTemp" | "GpuHotspot" | "GpuMemTemp" | "CpuTemp" | "GpuLoad" | "CpuLoad" | "RamLoad" | "HDDLoad" | "HDDTemp" | "VulomeLoad" => 2,
         "GpuFan" | "CpuFan" => 5,
         "InternetUp" | "InternetDown" => 4,
         "Time" => 5,
@@ -299,6 +299,8 @@ pub fn fake_vals(th: &crate::theme::Theme) -> std::collections::HashMap<String, 
     let mut m = std::collections::HashMap::new();
     let defs: &[(&str, &str)] = &[
         ("GpuTemp", "45"),
+        ("GpuHotspot", "78"),
+        ("GpuMemTemp", "66"),
         ("GpuLoad", "12"),
         ("GpuFan", "900"),
         ("GpuPower", "65"),

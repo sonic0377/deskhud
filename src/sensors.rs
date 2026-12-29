@@ -190,6 +190,11 @@ impl Sensors {
                 self.last_user = uu;
             }
         }
+        // PDH "% Processor Utility" (same as Task Manager); fallback stays GetSystemTimes above
+        let (pdh_load, pdh_freq) = cpu_pdh_metrics();
+        if let Some(l) = pdh_load {
+            self.cpu_load = l.clamp(0.0, 100.0);
+        }
 
         // CPU frequency (average across cores)
         unsafe {
@@ -217,7 +222,8 @@ impl Sensors {
                 }
             }
         }
-        if let Some(f) = cpu_perf_freq_mhz() {
+        // boost-aware from PDH % Processor Performance x base frequency
+        if let Some(f) = pdh_freq {
             self.cpu_freq_mhz = f;
         }
 
@@ -233,6 +239,14 @@ impl Sensors {
                 self.ram_used_gb = (total - avail) as f32;
             }
         }
+
+        // disk temperature: direct IOCTL (no admin, no HWiNFO); HWiNFO is the fallback below
+        self.hdd_temp = if self.skip_disk {
+            None
+        } else {
+            let idx = if self.hdd_index >= 0 { self.hdd_index as u32 } else { 0 };
+            disk_temp_ioctl(idx)
+        };
 
         // HWiNFO SDK (CPU temp/power/fan, drive temps, GPU incl. power) — needs admin
         let mut gpu_sdk: Option<GpuMetrics> = None;
@@ -266,17 +280,15 @@ impl Sensors {
                     .or_else(|| rs.iter().find(|r| r.kind == "fan" && r.name == want_p))
                     .map(|r| r.value as f32)
             };
-            self.hdd_temp = if self.skip_disk {
-                None
-            } else {
+            if self.hdd_temp.is_none() && !self.skip_disk {
                 let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
                 let cands: Vec<&crate::hwinfo::Reading> = rs
                     .iter()
                     .filter(|r| r.kind == "temp" && r.name == "Drive Temperature" && seen.insert(r.dev.as_str()))
                     .collect();
                 let idx = if self.hdd_index >= 0 { self.hdd_index as usize } else { 0 };
-                cands.get(idx).map(|r| r.value as f32)
-            };
+                self.hdd_temp = cands.get(idx).map(|r| r.value as f32);
+            }
             gpu_sdk = gpu_from_readings(&rs);
         }
 
@@ -391,37 +403,7 @@ impl Sensors {
             }
         }
 
-        // GPU: prefer bundled HWiNFO SDK readings (vendor-neutral, includes power),
-        // else HWiNFO shared memory (if HWiNFO64.exe is running), else NVML, else ADL.
-        let mut gpu_done = false;
-        if let Some(m) = gpu_sdk {
-            self.gpu = m;
-            gpu_done = true;
-        }
-        if !gpu_done {
-            if self.hwshm.is_none() {
-                self.hwshm = HwShm::open();
-            }
-            if let Some(shm) = &self.hwshm {
-                match shm.gpu_metrics() {
-                    Some(m) => {
-                        self.gpu = m;
-                        gpu_done = true;
-                    }
-                    None => {
-                        self.hwshm = None; // stale mapping; retry OpenFileMapping next update
-                    }
-                }
-            }
-        }        if !gpu_done {
-            if let Some(n) = &self.nvml {
-                if let Some(m) = n.query() {
-                    self.gpu = m;
-                    gpu_done = true;
-                }
-            }
-        }
-        if !gpu_done {
+        let mut vendor: Option<GpuMetrics> = None;
         if let Some(a) = &self.adl {
             if let Some(d) = a.query(0) {
                 let mut m = GpuMetrics::from_pmlog(&d);
@@ -440,10 +422,48 @@ impl Sensors {
                         m.gfx_activity_pct = self.gpu.gfx_activity_pct;
                     }
                 }
-                self.gpu = m;
+                vendor = Some(m);
+            }
+        } else if let Some(n) = &self.nvml {
+            if let Some(m) = n.query() {
+                vendor = Some(m);
             }
         }
+
+        // HWiNFO secondary source (SDK readings already scanned above, else shared memory)
+        let mut hw_alt: Option<GpuMetrics> = gpu_sdk;
+        if hw_alt.is_none() && vendor.is_none() {
+            if self.hwshm.is_none() {
+                self.hwshm = HwShm::open();
+            }
+            if let Some(shm) = &self.hwshm {
+                match shm.gpu_metrics() {
+                    Some(m) => hw_alt = Some(m),
+                    None => self.hwshm = None, // stale mapping; retry OpenFileMapping next update
+                }
+            }
         }
+
+        let mut m = match vendor {
+            Some(v) => v,
+            None => hw_alt.unwrap_or_default(),
+        };
+        if vendor_present(&vendor) {
+            if let Some(v) = hw_alt {
+                // fill gaps the vendor library does not report on this GPU (fan, hotspot, VRAM temp...)
+                if m.temp_edge_c <= 0.0 { m.temp_edge_c = v.temp_edge_c; }
+                if m.temp_hotspot_c <= 0.0 { m.temp_hotspot_c = v.temp_hotspot_c; }
+                if m.temp_mem_c <= 0.0 { m.temp_mem_c = v.temp_mem_c; }
+                if m.gfx_clk_mhz <= 0.0 { m.gfx_clk_mhz = v.gfx_clk_mhz; }
+                if m.mem_clk_mhz <= 0.0 { m.mem_clk_mhz = v.mem_clk_mhz; }
+                if m.gfx_activity_pct <= 0.0 { m.gfx_activity_pct = v.gfx_activity_pct; }
+                if m.gfx_voltage_mv <= 0.0 { m.gfx_voltage_mv = v.gfx_voltage_mv; }
+                if m.fan_rpm <= 0.0 { m.fan_rpm = v.fan_rpm; }
+                if m.fan_pct <= 0.0 { m.fan_pct = v.fan_pct; }
+                if m.board_power_w <= 0.0 { m.board_power_w = v.board_power_w; }
+            }
+        }
+        self.gpu = m;
         if let Some((used, total)) = vram_usage_mb() {
             // low-pass filter: the PDH counter jitters by tens of MB each second
             let prev = self.gpu.vram_used_mb;
@@ -776,4 +796,138 @@ pub fn net_interfaces() -> Vec<String> {
         }
     }
     out
+}
+
+
+fn vendor_present(v: &Option<GpuMetrics>) -> bool {
+    v.is_some()
+}
+
+/// CPU load (% Processor Utility, Task Manager semantics) and boost-aware frequency
+/// (Processor Frequency x % Processor Performance / 100) from PDH English counters.
+fn cpu_pdh_metrics() -> (Option<f32>, Option<f32>) {
+    use windows_sys::Win32::System::Performance::{
+        PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterValue,
+        PdhOpenQueryW, PDH_FMT_COUNTERVALUE,
+    };
+    unsafe {
+        let mut q: isize = 0;
+        if PdhOpenQueryW(std::ptr::null(), 0, &mut q) != 0 {
+            return (None, None);
+        }
+        let add = |path: &str| -> Option<isize> {
+            let w: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut c: isize = 0;
+            if PdhAddEnglishCounterW(q, w.as_ptr(), 0, &mut c) == 0 {
+                Some(c)
+            } else {
+                None
+            }
+        };
+        let c_util = add("\\Processor Information(_Total)\\% Processor Utility");
+        let c_perf = add("\\Processor Information(_Total)\\% Processor Performance");
+        let c_freq = add("\\Processor Information(_Total)\\Processor Frequency");
+        if PdhCollectQueryData(q) != 0 {
+            PdhCloseQuery(q);
+            return (None, None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        if PdhCollectQueryData(q) != 0 {
+            PdhCloseQuery(q);
+            return (None, None);
+        }
+        let read = |c: Option<isize>| -> Option<f64> {
+            let c = c?;
+            let mut v: PDH_FMT_COUNTERVALUE = std::mem::zeroed();
+            if PdhGetFormattedCounterValue(c, 0x0000_0200 /* PDH_FMT_DOUBLE */, std::ptr::null_mut(), &mut v) == 0 {
+                Some(v.Anonymous.doubleValue)
+            } else {
+                None
+            }
+        };
+        let util = read(c_util);
+        let perf = read(c_perf);
+        let freq = read(c_freq);
+        PdhCloseQuery(q);
+        let load = util.filter(|v| *v >= 0.0).map(|v| v as f32);
+        let f = match (perf, freq) {
+            (Some(p), Some(fr)) if fr > 0.0 && p > 0.0 => Some((fr * p / 100.0) as f32),
+            _ => None,
+        };
+        (load, f)
+    }
+}
+
+const IOCTL_STORAGE_QUERY_PROPERTY_: u32 = 0x002D_1400;
+const STORAGE_DEVICE_TEMPERATURE_PROPERTY: u32 = 22;
+
+#[repr(C)]
+struct StoragePropertyQuery {
+    property_id: u32,
+    query_type: u32,
+    additional: [u8; 1],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct StorageTemperatureInfo {
+    index: u16,
+    temperature: i16,
+    over_threshold: i16,
+    under_threshold: i16,
+    over_threshold_changable: u8,
+    under_threshold_changable: u8,
+    event_generated: u8,
+    reserved0: u8,
+}
+
+#[repr(C)]
+struct StorageTemperatureData {
+    version: u32,
+    size: u32,
+    critical_temperature: i16,
+    warning_temperature: i16,
+    info_count: u16,
+    reserved0: u16,
+    info: [StorageTemperatureInfo; 4],
+}
+
+/// Disk temperature via IOCTL_STORAGE_QUERY_PROPERTY (StorageDeviceTemperatureProperty).
+/// Works without admin and without HWiNFO; many USB bridges report nothing (-> None).
+fn disk_temp_ioctl(phys: u32) -> Option<f32> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    unsafe {
+        let path: Vec<u16> = format!("\\\\.\\PhysicalDrive{}\0", phys).encode_utf16().collect();
+        let h = CreateFileW(path.as_ptr(), 0, 3, std::ptr::null(), 3, 0, 0);
+        if h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let q = StoragePropertyQuery {
+            property_id: STORAGE_DEVICE_TEMPERATURE_PROPERTY,
+            query_type: 0,
+            additional: [0],
+        };
+        let mut out: StorageTemperatureData = std::mem::zeroed();
+        let mut ret = 0u32;
+        let ok = DeviceIoControl(
+            h,
+            IOCTL_STORAGE_QUERY_PROPERTY_,
+            &q as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<StoragePropertyQuery>() as u32,
+            &mut out as *mut _ as *mut std::ffi::c_void,
+            std::mem::size_of::<StorageTemperatureData>() as u32,
+            &mut ret,
+            std::ptr::null_mut(),
+        );
+        CloseHandle(h);
+        if ok == 0 || out.info_count == 0 {
+            return None;
+        }
+        let t = out.info[0].temperature;
+        if (-40..=150).contains(&t) {
+            Some(t as f32)
+        } else {
+            None
+        }
+    }
 }

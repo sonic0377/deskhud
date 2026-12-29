@@ -13,6 +13,14 @@ pub fn build_values(s: &Sensors, cfg: &AppConfig) -> HashMap<String, String> {
     // optional Fahrenheit display
     let ft = |c: f32| -> f32 { if cfg.fah_temp { c * 9.0 / 5.0 + 32.0 } else { c } };
     m.insert("GpuTemp".to_string(), format!("{:.0}", ft(s.gpu.temp_edge_c)));
+    m.insert(
+        "GpuHotspot".to_string(),
+        if s.gpu.temp_hotspot_c > 0.0 { format!("{:.0}", ft(s.gpu.temp_hotspot_c)) } else { "--".into() },
+    );
+    m.insert(
+        "GpuMemTemp".to_string(),
+        if s.gpu.temp_mem_c > 0.0 { format!("{:.0}", ft(s.gpu.temp_mem_c)) } else { "--".into() },
+    );
     m.insert("GpuLoad".to_string(), format!("{:.0}", s.gpu.gfx_activity_pct));
     m.insert("GpuFan".to_string(), format!("{:.0}", s.gpu.fan_rpm));
     m.insert("GpuPower".to_string(), format!("{:.0}", s.gpu.board_power_w));
